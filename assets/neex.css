@@ -1285,7 +1285,45 @@ body.has-player .toast-stack { bottom: calc(var(--player-h) + 36px + env(safe-ar
   .row-delete { opacity: 1; }
   .cover-play { opacity: .62; }
   .track-row.is-current .cover-play { opacity: 1; }
-  /* ------------------------------------------------------- текст песни */
+.btn { min-height: 46px; }
+  .topnav-link { padding: 12px 0; }
+}
+@media (max-width: 460px) {
+  .brand-word { display: none; }
+  .hero-actions .btn { flex: 1; min-width: 0; padding: 0 14px; }
+  .hero-actions .btn .icon { display: none; }
+  .home-footer p:nth-child(2) { display: none; }
+  .empty-card-text strong { font-size: 13px; }
+  .empty-card-text small { font-size: 10px; }
+  .np-text strong { font-size: 11.5px; }
+  .player-inner { padding: 10px 12px; }
+  .player-controls { gap: 3px; }
+  .play-main { width: 42px; height: 42px; }
+  .player-timeline span { min-width: 25px; }
+  .blood { width: 30px; }
+  .wordmark { font-size: clamp(66px, 19.5vw, 112px); }
+}
+@media (max-width: 380px) {
+  .topnav .nav-count { display: none; }
+  .coin-pill { padding-right: 7px; }
+  .coin-pill-count { padding-left: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+  }
+  .ticker-track { animation: none !important; }
+  .vinyl { animation: none !important; }
+  .character-svg, .empty-ghost svg { animation: none !important; }
+  .wordmark-ink { transition: none; }
+  body.is-ready .wordmark-ink .splash { animation: none !important; opacity: var(--o, .9); transform: none; }
+  .blood, .blood svg { transition: none; }
+}
+
+/* ------------------------------------------------------- текст песни */
 .lyrics-overlay {
   position: fixed;
   inset: 0;
@@ -1374,42 +1412,4 @@ body.has-player .toast-stack { bottom: calc(var(--player-h) + 36px + env(safe-ar
   .lyrics-head { padding: 18px 18px 14px; }
   .lyrics-scroll { padding: 28px 22px 70px; }
   .lyric-line { font-size: 21px; margin-bottom: 18px; }
-}
-
-.btn { min-height: 46px; }
-  .topnav-link { padding: 12px 0; }
-}
-@media (max-width: 460px) {
-  .brand-word { display: none; }
-  .hero-actions .btn { flex: 1; min-width: 0; padding: 0 14px; }
-  .hero-actions .btn .icon { display: none; }
-  .home-footer p:nth-child(2) { display: none; }
-  .empty-card-text strong { font-size: 13px; }
-  .empty-card-text small { font-size: 10px; }
-  .np-text strong { font-size: 11.5px; }
-  .player-inner { padding: 10px 12px; }
-  .player-controls { gap: 3px; }
-  .play-main { width: 42px; height: 42px; }
-  .player-timeline span { min-width: 25px; }
-  .blood { width: 30px; }
-  .wordmark { font-size: clamp(66px, 19.5vw, 112px); }
-}
-@media (max-width: 380px) {
-  .topnav .nav-count { display: none; }
-  .coin-pill { padding-right: 7px; }
-  .coin-pill-count { padding-left: 8px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
-  *, *::before, *::after {
-    animation-duration: .001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: .001ms !important;
-  }
-  .ticker-track { animation: none !important; }
-  .vinyl { animation: none !important; }
-  .character-svg, .empty-ghost svg { animation: none !important; }
-  .wordmark-ink { transition: none; }
-  body.is-ready .wordmark-ink .splash { animation: none !important; opacity: var(--o, .9); transform: none; }
-  .blood, .blood svg { transition: none; }
 }
