@@ -15,10 +15,12 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import hashlib
+import hmac
 import ipaddress
 import json
 import mimetypes
 import os
+import sqlite3
 import re
 import shutil
 import socket
@@ -94,11 +96,12 @@ COVERS_DIR = BASE_DIR / "covers"
 DATA_DIR = BASE_DIR / "data"
 TMP_DIR = DATA_DIR / "tmp"
 THUMB_DIR = DATA_DIR / "thumbs"
+LYRICS_DIR = DATA_DIR / "lyrics"
 BROWSER_DIR = DATA_DIR / "browser-profile"
 LIBRARY_FILE = DATA_DIR / "library.json"
 LOG_FILE = DATA_DIR / "neex.log"
 
-for folder in (MEDIA_DIR, COVERS_DIR, DATA_DIR, TMP_DIR, THUMB_DIR):
+for folder in (MEDIA_DIR, COVERS_DIR, DATA_DIR, TMP_DIR, THUMB_DIR, LYRICS_DIR):
     folder.mkdir(parents=True, exist_ok=True)
 
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -767,6 +770,89 @@ def is_private_host(host: str) -> bool:
 
 def is_public_host(host: str) -> bool:
     return not is_private_host(host)
+
+
+def parse_lrc(text: str) -> list[dict]:
+    lines: list[dict] = []
+    pattern = re.compile(r"\[(\d{1,3}):(\d{2}(?:\.\d+)?)\](.*)")
+    for raw in (text or "").splitlines():
+        match = pattern.match(raw.strip())
+        if not match:
+            continue
+        stamp = int(match.group(1)) * 60 + float(match.group(2))
+        content = match.group(3).strip()
+        if content:
+            lines.append({"time": round(stamp, 2), "text": content})
+    lines.sort(key=lambda item: item["time"])
+    return lines
+
+
+def lyrics_for_track(track_id: str) -> dict:
+    track = find_track(track_id)
+    if not track:
+        return {"ok": False, "lines": [], "error": "Трек не найден"}
+
+    cache_file = LYRICS_DIR / (re.sub(r"[^a-zA-Z0-9_-]", "", track_id)[:80] + ".json")
+    if cache_file.is_file():
+        try:
+            return json.loads(cache_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    title = clean_title(track.get("title") or "")
+    artist = (track.get("artist") or "").strip()
+    if "|" in title:
+        parts = [part.strip() for part in title.split("|") if part.strip()]
+        if parts:
+            title = clean_title(parts[0])
+            if len(parts) > 1 and (not artist or len(artist) < 4):
+                artist = parts[1]
+    if " - " in title:
+        maybe_artist, maybe_title = title.split(" - ", 1)
+        if not artist:
+            artist = maybe_artist.strip()
+        title = clean_title(maybe_title)
+    query = urllib.parse.urlencode({"track_name": title, "artist_name": artist})
+    url = "https://lrclib.net/api/get?" + query
+    headers = {"User-Agent": "Neex/1.4", "Accept": "application/json"}
+    data = None
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=12) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        data = None
+    if not data:
+        try:
+            search_url = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"query": (artist + " " + title).strip()})
+            req = urllib.request.Request(search_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=12) as response:
+                results = json.loads(response.read().decode("utf-8"))
+                if isinstance(results, list) and results:
+                    data = results[0]
+        except Exception as exc:
+            log(f"Не удалось получить текст песни: {exc}")
+    if not data:
+        return {"ok": False, "lines": [], "note": "Текст песни не найден"}
+
+    lines = parse_lrc(data.get("syncedLyrics") or "")
+    result = {
+        "ok": True,
+        "lines": lines,
+        "synced": bool(lines),
+        "source": "LRCLIB",
+        "title": data.get("trackName") or title,
+        "artist": data.get("artistName") or artist,
+    }
+    if not lines:
+        result["note"] = "Синхронизированный текст не найден"
+        if data.get("plainLyrics"):
+            result["plain"] = data["plainLyrics"]
+    try:
+        cache_file.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    return result
 
 
 def progress_hook(job_id: str):
@@ -1609,6 +1695,12 @@ class NeexHandler(BaseHTTPRequestHandler):
             if path == "/api/tracks":
                 tracks = self.visible_tracks()
                 self.send_json({"tracks": tracks, "stats": stats_for(tracks)})
+                return
+            if path.startswith("/api/lyrics/"):
+                if not rate_limit_local("lyrics:" + client_addr, 25, 60):
+                    self.send_json({"ok": False, "lines": [], "note": "Слишком много запросов текста"}, status=429)
+                    return
+                self.send_json(lyrics_for_track(path.rsplit("/", 1)[-1]))
                 return
             if path == "/api/audio/" or path.startswith("/api/audio/"):
                 track_id = path.rsplit("/", 1)[-1]
