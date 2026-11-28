@@ -1,0 +1,24 @@
+# Секреты и локальная база
+.env
+data/secret.key
+data/neex.db
+data/neex.db-*
+data/neex.log
+data/tmp/
+data/thumbs/
+data/browser-profile/
+
+# Медиа, загруженное пользователем
+music/*
+covers/*
+!music/.gitkeep
+!covers/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+
+# Бандл для Windows и старые черновики
+vendor/
+NeexWeb.zip
+Neex.html
