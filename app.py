@@ -812,6 +812,7 @@ def lyrics_for_track(track_id: str) -> dict:
         if not artist:
             artist = maybe_artist.strip()
         title = clean_title(maybe_title)
+    title = re.sub(r"\s*[\(\[][^)\]]*[\)\]]\s*$", "", title).strip()
     query = urllib.parse.urlencode({"track_name": title, "artist_name": artist})
     url = "https://lrclib.net/api/get?" + query
     headers = {"User-Agent": "Neex/1.4", "Accept": "application/json"}
@@ -824,7 +825,7 @@ def lyrics_for_track(track_id: str) -> dict:
         data = None
     if not data:
         try:
-            search_url = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"query": (artist + " " + title).strip()})
+            search_url = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"query": title})
             req = urllib.request.Request(search_url, headers=headers)
             with urllib.request.urlopen(req, timeout=12) as response:
                 results = json.loads(response.read().decode("utf-8"))
