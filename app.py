@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import hashlib
+import ipaddress
 import json
 import mimetypes
 import os
@@ -204,6 +205,22 @@ def auth_service():
 def remote_allowed() -> bool:
     raw = (os.environ.get("NEEX_ALLOW_REMOTE") or "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+
+_RATE_BUCKETS: dict[str, list[float]] = {}
+_RATE_LOCK = threading.Lock()
+
+
+def rate_limit_local(key: str, limit: int, window: int) -> bool:
+    """Простой in-memory лимит по реальному адресу (не по X-Forwarded-For)."""
+    now = time.time()
+    with _RATE_LOCK:
+        bucket = _RATE_BUCKETS.setdefault(key, [])
+        bucket[:] = [stamp for stamp in bucket if now - stamp < window]
+        if len(bucket) >= limit:
+            return False
+        bucket.append(now)
+        return True
 
 
 def safe_int(value, default=0) -> int:
@@ -411,11 +428,16 @@ def add_track(track: dict) -> dict:
     return public_track(track)
 
 
-def remove_track(track_id: str) -> bool:
+def remove_track(track_id: str, user_id: str = "", is_admin: bool = False) -> bool:
     with _LIBRARY_LOCK:
         for index, track in enumerate(TRACKS):
             if track.get("id") != track_id:
                 continue
+            owner = track.get("owner_id") or ""
+            if remote_allowed() and owner and not is_admin and owner != user_id:
+                raise ValueError("Удалять можно только свои треки")
+            if remote_allowed() and not owner and not is_admin:
+                raise ValueError("Этот трек удалить нельзя")
             TRACKS.pop(index)
             save_library()
             for file_name in (track.get("file"), track.get("cover")):
@@ -719,24 +741,32 @@ def friendly_download_error(exc: Exception) -> str:
 
 
 def is_private_host(host: str) -> bool:
-    host = (host or "").strip().lower()
-    if not host:
-        return True
-    if host in {"localhost", "localhost.localdomain", "0.0.0.0"}:
+    host = (host or "").strip().lower().rstrip(".")
+    if not host or host in {"localhost", "localhost.localdomain", "0.0.0.0"}:
         return True
     try:
         infos = socket.getaddrinfo(host, None)
-        for info in infos:
-            ip = info[4][0]
-            if ip.startswith("127.") or ip.startswith("10.") or ip.startswith("192.168.") or ip.startswith("169.254."):
-                return True
-            if re.match(r"^172\.(1[6-9]|2\d|3[0-1])\.", ip):
-                return True
-            if ip in {"::1", "0:0:0:0:0:0:0:1"}:
-                return True
     except Exception:
-        return False
+        return True  # fail closed: DNS error means we cannot allow the request
+    if not infos:
+        return True
+    for info in infos:
+        raw = (info[4][0] or "").split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            return True
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            if not ip.ipv4_mapped.is_global:
+                return True
+            continue
+        if not ip.is_global or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            return True
     return False
+
+
+def is_public_host(host: str) -> bool:
+    return not is_private_host(host)
 
 
 def progress_hook(job_id: str):
@@ -1111,7 +1141,7 @@ def search_rutube(query: str) -> list[dict]:
     results = []
     for item in data.get("results") or []:
         video_url = item.get("video_url") or ""
-        if not video_url:
+        if not video_url or urllib.parse.urlparse(video_url).scheme not in ("http", "https"):
             continue
         duration = safe_int(item.get("duration"))
         if duration and duration > MAX_DURATION_SECONDS:
@@ -1123,6 +1153,8 @@ def search_rutube(query: str) -> list[dict]:
             artist = str(author or "")
         title = clean_title(item.get("title") or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ")
         thumb = item.get("thumbnail_url") or ""
+        if urllib.parse.urlparse(thumb).scheme not in ("http", "https"):
+            thumb = ""
         rutube_id = str(item.get("id") or "")
         if not rutube_id:
             match = re.search(r"/video/([0-9a-zA-Z]+)", video_url)
@@ -1439,7 +1471,8 @@ def archive_files(identifier: str) -> dict:
 # Р›РѕРєР°Р»СЊРЅС‹Рµ С„Р°Р№Р»С‹
 # --------------------------------------------------------------------------
 
-def import_uploaded_file(name: str, title_hint: str, artist_hint: str, data_path: Path, mime: str) -> dict:
+def import_uploaded_file(name: str, title_hint: str, artist_hint: str, data_path: Path,
+                         mime: str, owner_id: str = "") -> dict:
     ext = filename_ext(name)
     if not ext:
         raise ValueError("Р¤РѕСЂРјР°С‚ С„Р°Р№Р»Р° РЅРµ РїРѕРґРґРµСЂР¶РёРІР°РµС‚СЃСЏ")
@@ -1471,6 +1504,7 @@ def import_uploaded_file(name: str, title_hint: str, artist_hint: str, data_path
         "source_url": "",
         "addedAt": int(now() * 1000),
         "cover": cover_name,
+        "owner_id": owner_id,
     }
     add_track(track)
     return public_track(track)
@@ -1487,6 +1521,17 @@ class NeexHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         # РќРµ Р·Р°СЃРѕСЂСЏРµРј РєРѕРЅСЃРѕР»СЊ, РЅРѕ РїРёС€РµРј РІ Р»РѕРі.
         log("HTTP " + (fmt % args))
+
+    def log_request(self, code="-", size="-") -> None:
+        # Tokens and codes may appear in query strings; log path only.
+        path = urllib.parse.urlparse(getattr(self, "path", "") or "").path
+        self.log_message('"%s %s" %s %s', getattr(self, "command", ""), path, code, size)
+
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        super().end_headers()
 
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -1550,7 +1595,7 @@ class NeexHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "activeJobs": active_jobs_count()})
                 return
             if path == "/api/state":
-                tracks = get_tracks()
+                tracks = self.visible_tracks()
                 self.send_json({
                     "app": "neex",
                     "version": APP_VERSION,
@@ -1559,11 +1604,10 @@ class NeexHandler(BaseHTTPRequestHandler):
                     "downloads": active_jobs_count(),
                     "ytdlp": bool(yt_dlp),
                     "ffmpeg": bool(FFMPEG),
-                    "mediaDir": str(MEDIA_DIR),
                 })
                 return
             if path == "/api/tracks":
-                tracks = get_tracks()
+                tracks = self.visible_tracks()
                 self.send_json({"tracks": tracks, "stats": stats_for(tracks)})
                 return
             if path == "/api/audio/" or path.startswith("/api/audio/"):
@@ -1575,6 +1619,9 @@ class NeexHandler(BaseHTTPRequestHandler):
                 self.serve_cover(track_id, head_only)
                 return
             if path == "/api/thumb":
+                if not rate_limit_local("thumb:" + client_addr, 30, 60):
+                    self.send_json({"error": "Слишком много запросов к обложкам"}, status=429)
+                    return
                 remote = (query.get("u") or [""])[0]
                 self.serve_thumb(remote, head_only)
                 return
@@ -1587,6 +1634,9 @@ class NeexHandler(BaseHTTPRequestHandler):
                     self.send_json({"job": job})
                 return
             if path == "/api/search":
+                if not rate_limit_local("search:" + client_addr, 20, 60):
+                    self.send_json({"error": "Слишком много запросов поиска"}, status=429)
+                    return
                 q = (query.get("q") or [""])[0]
                 self.send_json(search_music(q))
                 return
@@ -1595,26 +1645,42 @@ class NeexHandler(BaseHTTPRequestHandler):
                 self.send_json(archive_files(identifier))
                 return
             if path == "/api/download" and self.command == "POST":
+                self.require_user()
+                if not rate_limit_local("dl:" + (self.client_address[0] if self.client_address else ""), 12, 60):
+                    self.send_json({"error": "Слишком много загрузок. Подожди минуту."}, status=429)
+                    return
                 payload = self.read_json_body()
                 job = create_job(payload)
                 self.send_json({"job": job}, status=202)
                 return
             if path == "/api/upload" and self.command == "POST":
+                upload_user = self.require_user()
+                if not rate_limit_local("up:" + (self.client_address[0] if self.client_address else ""), 12, 60):
+                    self.send_json({"error": "Слишком много загрузок. Подожди минуту."}, status=429)
+                    return
                 name = (query.get("name") or [""])[0]
                 title = (query.get("title") or [""])[0]
                 artist = (query.get("artist") or [""])[0]
-                self.handle_upload(name, title, artist)
+                self.handle_upload(name, title, artist, upload_user.get("id", ""))
                 return
             if path == "/api/delete" and self.command == "POST":
+                delete_user = self.require_user()
                 payload = self.read_json_body()
                 track_id = str(payload.get("id") or "")
                 if not track_id:
                     self.send_json({"error": "РќРµ СѓРєР°Р·Р°РЅ С‚СЂРµРє"}, status=400)
                     return
-                ok = remove_track(track_id)
+                ok = remove_track(
+                    track_id,
+                    delete_user.get("id", ""),
+                    delete_user.get("role") == "admin",
+                )
                 self.send_json({"ok": ok})
                 return
             if path == "/api/reveal" and self.command == "POST":
+                if remote_allowed():
+                    self.send_error(404)
+                    return
                 try:
                     if os.name == "nt":
                         os.startfile(str(MEDIA_DIR))  # type: ignore[attr-defined]
@@ -1622,9 +1688,12 @@ class NeexHandler(BaseHTTPRequestHandler):
                         subprocess.Popen(["xdg-open", str(MEDIA_DIR)])
                     self.send_json({"ok": True})
                 except Exception as exc:
-                    self.send_json({"error": str(exc)}, status=500)
+                    self.send_json({"error": "Не удалось открыть папку"}, status=500)
                 return
             if path == "/api/shutdown" and self.command == "POST":
+                if remote_allowed():
+                    self.send_error(404)
+                    return
                 self.send_json({"ok": True})
                 threading.Timer(0.4, shutdown_server).start()
                 return
@@ -1677,7 +1746,25 @@ class NeexHandler(BaseHTTPRequestHandler):
             self.headers.get("X-CSRF-Token") or "",
             True,
         ):
-            raise AuthError("РћР±РЅРѕРІРё СЃС‚СЂР°РЅРёС†Сѓ Рё РїРѕРїСЂРѕР±СѓР№ СЃРЅРѕРІР°", 403, "csrf_failed")
+            raise AuthError("Обнови страницу и попробуй снова", 403, "csrf_failed")
+
+    def require_user(self) -> dict:
+        self.require_csrf()
+        user = auth_service().current_user(self.cookie(SESSION_COOKIE))
+        if not user:
+            raise AuthError("Войди в аккаунт", 401, "auth_required")
+        return user
+
+    def visible_tracks(self) -> list[dict]:
+        """Плейлист пользователя: только треки, которые он сам сохранил."""
+        token = self.cookie(SESSION_COOKIE)
+        if not token or AUTH is None:
+            return []
+        user = auth_service().current_user(token)
+        if not user:
+            return []
+        saved = set(auth_service().playlist_ids(token))
+        return [track for track in get_tracks() if track.get("id") in saved]
 
     def auth_providers(self) -> dict:
         auth = auth_service()
@@ -1768,7 +1855,7 @@ class NeexHandler(BaseHTTPRequestHandler):
             self.require_csrf()
             user = auth.current_user(self.cookie(SESSION_COOKIE))
             if not user:
-                raise AuthError("Р’РѕР№РґРё РІ Р°РєРєР°СѓРЅС‚", 401, "auth_required")
+                raise AuthError("Войди в аккаунт", 401, "auth_required")
             payload = self.read_json_body()
             result = auth.set_username(user["id"], str(payload.get("username") or ""), ip, ua)
             self.send_json({"ok": True, **result})
@@ -1783,7 +1870,7 @@ class NeexHandler(BaseHTTPRequestHandler):
             self.require_csrf()
             user = auth.current_user(self.cookie(SESSION_COOKIE))
             if not user:
-                raise AuthError("Р’РѕР№РґРё РІ Р°РєРєР°СѓРЅС‚", 401, "auth_required")
+                raise AuthError("Войди в аккаунт", 401, "auth_required")
             payload = self.read_json_body()
             result = auth.update_profile(
                 user["id"],
@@ -1811,11 +1898,18 @@ class NeexHandler(BaseHTTPRequestHandler):
 
         if path == "/api/auth/verify-email" and method == "GET":
             raw_token = (query.get("token") or [""])[0]
+            wants_json = "application/json" in (self.headers.get("Accept") or "")
             try:
-                auth.verify_email(raw_token, ip, ua)
-                self.send_redirect("/?auth=email_verified")
-            except AuthError:
-                self.send_redirect("/?auth=verify_failed")
+                result = auth.verify_email(raw_token, ip, ua)
+                if wants_json:
+                    self.send_json({"ok": True, **result})
+                else:
+                    self.send_redirect("/?auth=email_verified")
+            except AuthError as exc:
+                if wants_json:
+                    self.send_json({"error": exc.message, "code": exc.code}, status=exc.status)
+                else:
+                    self.send_redirect("/?auth=verify_failed")
             return
 
         if path == "/api/auth/verify-email" and method == "POST":
@@ -1828,7 +1922,7 @@ class NeexHandler(BaseHTTPRequestHandler):
             self.require_csrf()
             user = auth.current_user(self.cookie(SESSION_COOKIE))
             if not user:
-                raise AuthError("Р’РѕР№РґРё РІ Р°РєРєР°СѓРЅС‚", 401, "auth_required")
+                raise AuthError("Войди в аккаунт", 401, "auth_required")
             result = auth.resend_verification(user["id"], ip, ua)
             self.send_json(result)
             return
@@ -1893,6 +1987,9 @@ class NeexHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/presence/ping" and method in ("POST", "GET"):
+            if not rate_limit_local("presence:" + (self.client_address[0] if self.client_address else ""), 30, 60):
+                self.send_json({"ok": True, "limited": True})
+                return
             payload, signed, new_cookie = auth.presence_ping(
                 self.cookie(SESSION_COOKIE),
                 self.cookie(VISITOR_COOKIE),
@@ -1998,6 +2095,7 @@ class NeexHandler(BaseHTTPRequestHandler):
                 self.cookie(SESSION_COOKIE),
                 str(payload.get("username") or ""),
                 str(payload.get("message_id") or ""),
+                str(payload.get("mode") or "both"),
             ))
             return
 
@@ -2104,7 +2202,7 @@ class NeexHandler(BaseHTTPRequestHandler):
             raise ValueError("РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ JSON")
         return data
 
-    def handle_upload(self, raw_name: str, title: str, artist: str) -> None:
+    def handle_upload(self, raw_name: str, title: str, artist: str, owner_id: str = "") -> None:
         name = os.path.basename(raw_name.replace("\\", "/"))[:240]
         if not name or not filename_ext(name):
             raise ValueError("Р’С‹Р±РµСЂРё Р°СѓРґРёРѕС„Р°Р№Р»")
@@ -2128,8 +2226,10 @@ class NeexHandler(BaseHTTPRequestHandler):
                     fh.write(chunk)
                     received += len(chunk)
             if received <= 0:
-                raise ValueError("РџСѓСЃС‚РѕР№ С„Р°Р№Р»")
-            track = import_uploaded_file(name, title, artist, temp_path, self.headers.get("Content-Type") or "")
+                raise ValueError("Пустой файл")
+            if received != length:
+                raise ValueError("Файл загружен не полностью. Повтори попытку.")
+            track = import_uploaded_file(name, title, artist, temp_path, self.headers.get("Content-Type") or "", owner_id)
         except Exception:
             try:
                 temp_path.unlink()
@@ -2208,14 +2308,11 @@ class NeexHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         parsed = urllib.parse.urlparse(remote)
-        host = (parsed.hostname or "").lower()
-        allowed = (
-            host.endswith("ytimg.com") or host.endswith("ggpht.com")
-            or host.endswith("sndcdn.com") or host.endswith("rtbcdn.ru")
-            or host.endswith("archive.org") or host.endswith("archive.org")
-            or host.endswith("googleusercontent.com")
-        )
-        if parsed.scheme not in ("http", "https") or not allowed:
+        host = (parsed.hostname or "").lower().rstrip(".")
+        domains = ("ytimg.com", "ggpht.com", "sndcdn.com", "rtbcdn.ru",
+                   "archive.org", "googleusercontent.com")
+        allowed = any(host == domain or host.endswith("." + domain) for domain in domains)
+        if parsed.scheme != "https" or not allowed or not is_public_host(host):
             self.send_error(403)
             return
         digest = hashlib.sha1(remote.encode("utf-8")).hexdigest()
@@ -2233,7 +2330,7 @@ class NeexHandler(BaseHTTPRequestHandler):
             except Exception:
                 self.send_error(404)
                 return
-            if not content_type.startswith("image/"):
+            if content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
                 self.send_error(415)
                 return
             try:
@@ -2241,8 +2338,12 @@ class NeexHandler(BaseHTTPRequestHandler):
                 cache_path.with_suffix(".type").write_text(content_type)
             except Exception:
                 pass
+        if content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+            self.send_error(415)
+            return
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", "attachment")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "public, max-age=86400")
         self.end_headers()
