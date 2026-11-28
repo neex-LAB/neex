@@ -65,7 +65,14 @@
     try {
       response = await fetch(path, opts);
     } catch (error) {
-      throw new Error("Neex не отвечает. Проверь соединение.");
+      let alive = false;
+      try {
+        const ping = await fetch("/api/ping", { cache: "no-store", credentials: "same-origin" });
+        alive = ping.ok;
+      } catch (unused) { /* сеть недоступна */ }
+      throw new Error(alive
+        ? "Neex сейчас просыпается после перерыва. Повтори через 10–20 секунд."
+        : "Нет соединения с интернетом. Проверь сеть и попробуй снова.");
     }
     let data = null;
     try {
@@ -75,7 +82,10 @@
     }
     if (data && data.csrf) state.csrf = data.csrf;
     if (!response.ok) {
-      const failure = new Error((data && data.error) || `Ошибка ${response.status}`);
+      const message = (data && data.error) || (response.status >= 500
+        ? "Neex сейчас перезагружается. Повтори через 10–20 секунд."
+        : `Ошибка ${response.status}`);
+      const failure = new Error(message);
       failure.status = response.status;
       failure.code = (data && data.code) || "";
       throw failure;
@@ -286,7 +296,7 @@
             <span class="shop-card-type">Подарок</span>
             <h3>${esc(item.name)}</h3>
             <p>${esc(item.desc)}</p>
-            <p class="shop-gift-stats">Выпущено: ${item.issued} · Осталось: ${item.remaining}</p>
+            <p class="shop-gift-stats">Выпущено: ${fmt(item.issued)} · Осталось: ${fmt(item.remaining)}</p>
           </div>
           <div class="shop-card-foot">
             <span class="shop-price">${icon("i-coin")}${fmt(item.price)}</span>
@@ -504,7 +514,8 @@
   function changeGiftQty(delta) {
     const item = giftById(state.giftId);
     if (!item) return;
-    const maxQty = Math.max(1, Number(item.remaining) || 1);
+    const maxQty = Math.max(0, Number(item.remaining) || 0);
+    if (!maxQty) return;
     const username = $("#shopGiftUsername")?.value || "";
     const note = $("#shopGiftNote")?.value || "";
     state.giftQty = Math.min(maxQty, Math.max(1, state.giftQty + delta));
@@ -521,10 +532,11 @@
       return;
     }
     const coins = Number(data.coins) || 0;
-    const maxQty = Math.max(1, Number(item.remaining) || 1);
-    state.giftQty = Math.min(maxQty, Math.max(1, state.giftQty || 1));
+    const maxQty = Math.max(0, Number(item.remaining) || 0);
+    const soldOut = maxQty <= 0;
+    state.giftQty = soldOut ? 0 : Math.min(maxQty, Math.max(1, state.giftQty || 1));
     const total = item.price * state.giftQty;
-    const canPay = coins >= total;
+    const canPay = !soldOut && coins >= total;
     const giving = state.giftMode === "give";
     giftBody.innerHTML = `<div class="shop-gift-detail">
       <p class="shop-gift-detail-eyebrow">Подарок № ${item.edition || 1}</p>
@@ -532,10 +544,11 @@
       <h2 id="shopGiftTitle">${esc(item.name)}</h2>
       <p class="shop-gift-detail-desc">${esc(item.desc)}</p>
       <div class="shop-gift-detail-stats">
-        <span>Выпущено: <b>${item.issued}</b></span>
-        <span>Осталось: <b>${item.remaining}</b></span>
+        <span>Выпущено: <b>${fmt(item.issued)}</b></span>
+        <span>Осталось: <b>${fmt(item.remaining)}</b></span>
       </div>
       <p class="shop-gift-detail-price">${icon("i-coin")}${fmt(item.price)}${state.giftQty > 1 ? ` × ${state.giftQty}` : ""}</p>
+      ${soldOut ? `<p class="shop-gift-soldout">Все ${fmt(item.limit)} подарков выпущены. Покупка закрыта.</p>` : `
       <div class="shop-gift-qty">
         <span>Количество подарков</span>
         <div class="shop-gift-qty-control">
@@ -544,7 +557,7 @@
           <button type="button" data-shop-gift-qty="1" aria-label="Увеличить количество"${state.giftQty >= maxQty ? " disabled" : ""}>+</button>
         </div>
         <small>Итого: <b>${fmt(total)}</b> Neex coins</small>
-      </div>
+      </div>`}
       ${giving ? `
         <label class="shop-gift-field"><span>Юзернейм получателя</span><input id="shopGiftUsername" type="text" maxlength="32" placeholder="например, neex" autocomplete="off"></label>
         <label class="shop-gift-field"><span>Подпись</span><input id="shopGiftNote" type="text" maxlength="120" placeholder="Например: за лучший плейлист" autocomplete="off"></label>
