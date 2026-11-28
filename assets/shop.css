@@ -734,6 +734,24 @@ body.is-shop .topbar {
 }
 .shop-gift-back:hover { color: #fff; }
 .shop-modal-open { overflow: hidden; }
+.shop-gift-soldout {
+  width: 100%;
+  margin: 6px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, .35);
+  color: #d6d6d6;
+  font-size: 10px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  font-weight: 800;
+  text-align: center;
+}
+/* Менее „мягкие“ элементы управления */
+.shop-btn, .shop-gift-action, .shop-gift-submit, .shop-gift-info-close { border-radius: 10px; font-weight: 800; letter-spacing: .08em; }
+.shop-btn.primary, .shop-gift-action.is-primary, .shop-gift-submit { border-color: #f2f2f2; background: #f2f2f2; color: #050505; }
+.shop-btn.primary:hover:not(:disabled), .shop-gift-action.is-primary:hover:not(:disabled), .shop-gift-submit:hover:not(:disabled) { background: #fff; border-color: #fff; }
 
 .shop-card-body { flex: 1; padding: 17px 17px 12px; }
 .shop-card-type {
