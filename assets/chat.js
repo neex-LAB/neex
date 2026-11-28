@@ -147,7 +147,14 @@
     try {
       response = await fetch(path, opts);
     } catch (error) {
-      throw new Error("Neex не отвечает. Проверь соединение.");
+      let alive = false;
+      try {
+        const ping = await fetch("/api/ping", { cache: "no-store", credentials: "same-origin" });
+        alive = ping.ok;
+      } catch (unused) { /* сеть недоступна */ }
+      throw new Error(alive
+        ? "Neex сейчас просыпается после перерыва. Повтори через 10–20 секунд."
+        : "Нет соединения с интернетом. Проверь сеть и попробуй снова.");
     }
     let data = null;
     try {
@@ -157,7 +164,10 @@
     }
     if (data && data.csrf) state.csrf = data.csrf;
     if (!response.ok) {
-      const failure = new Error((data && data.error) || `Ошибка ${response.status}`);
+      const message = (data && data.error) || (response.status >= 500
+        ? "Neex сейчас перезагружается. Повтори через 10–20 секунд."
+        : `Ошибка ${response.status}`);
+      const failure = new Error(message);
       failure.status = response.status;
       failure.code = (data && data.code) || "";
       throw failure;
@@ -210,6 +220,10 @@
     const name = esc((user && (user.display_name || user.username)) || "Слушатель");
     if (!cos.badge) return name;
     return `${name} <span class="cos-badge ${esc(cos.badge.cls)}">${esc(cos.badge.text || cos.badge.name || "")}</span>`;
+  }
+
+  function fmtNum(value) {
+    return Number(value || 0).toLocaleString("ru-RU");
   }
 
   function fmtTime(value) {
@@ -307,7 +321,7 @@
     if (!list.length) return "";
     return `<div class="chat-reactions">${list.map((reaction) => `
       <button class="chat-reaction${reaction.mine ? " is-mine" : ""}" type="button" data-chat-react="${esc(reaction.emoji)}" data-msg="${esc(message.id)}" aria-label="Реакция ${esc(reaction.emoji)}">
-        <span>${reaction.emoji}</span><b>${reaction.count}</b>
+        <span>${esc(reaction.emoji)}</span><b>${reaction.count}</b>
       </button>`).join("")}</div>`;
   }
 
@@ -329,13 +343,14 @@
     }
     const edited = message.edited_at && !message.deleted ? `<span class="chat-msg-edited">изм.</span>` : "";
     const read = message.mine && !message.deleted
-      ? `<span class="chat-msg-read${message.read ? " is-read" : ""}" title="${message.read ? "Прочитано" : "Отправлено"}">${message.read ? "✓✓" : "✓"}</span>`
+      ? `<span class="chat-msg-read${message.read ? " is-read" : ""}" title="${message.read ? "Прочитано собеседником" : "Отправлено"}">${message.read ? "✓✓" : "✓"}${message.read ? "<em>прочитано</em>" : ""}</span>`
       : "";
     const actions = message.deleted ? "" : `<div class="chat-actions">
       <span class="chat-react-palette">${EMOJIS.map((emoji) => `<button class="chat-react-pick" type="button" data-chat-react="${emoji}" data-msg="${esc(message.id)}" aria-label="Реакция ${emoji}">${emoji}</button>`).join("")}</span>
       <button class="chat-act" type="button" data-chat-reply="${esc(message.id)}" aria-label="Ответить" title="Ответить">${icon("i-reply")}</button>
-      ${message.mine && message.kind !== "track" && message.kind !== "gift" ? `<button class="chat-act" type="button" data-chat-edit="${esc(message.id)}" aria-label="Изменить" title="Изменить">${icon("i-pencil")}</button>` : ""}
-      ${message.mine ? `<button class="chat-act is-danger" type="button" data-chat-delete="${esc(message.id)}" aria-label="Удалить" title="Удалить">${icon("i-trash")}</button>` : ""}
+      ${message.mine && message.kind !== "track" && message.kind !== "gift" ? `<button class="chat-act chat-act-label" type="button" data-chat-edit="${esc(message.id)}" aria-label="Изменить" title="Изменить">${icon("i-pencil")}<span>Изменить</span></button>` : ""}
+      ${message.mine ? `<button class="chat-act chat-act-label" type="button" data-chat-delete-mine="${esc(message.id)}" aria-label="Удалить у меня" title="Удалить только у меня">${icon("i-trash")}<span>У меня</span></button>` : ""}
+      ${message.mine ? `<button class="chat-act chat-act-label is-danger" type="button" data-chat-delete="${esc(message.id)}" aria-label="Удалить у всех" title="Удалить у тебя и собеседника">${icon("i-trash")}<span>У всех</span></button>` : ""}
     </div>`;
     return `<div class="chat-msg${message.mine ? " is-mine" : ""}${message.deleted ? " is-deleted" : ""}" data-msg-id="${esc(message.id)}">
       <div class="chat-bubble">
@@ -515,7 +530,7 @@
         pingTyping();
       });
       input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !event.shiftKey) {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
           event.preventDefault();
           form?.requestSubmit();
         }
@@ -685,7 +700,7 @@
   function renderResults(users) {
     state.searchResults = Array.isArray(users) ? users : [];
     if (!state.searchResults.length) {
-      els.results.innerHTML = `<p class="chat-results-empty">Никого не нашли</p>`;
+      els.results.innerHTML = `<p class="chat-results-empty">Никого не нашли. Пользователь должен зарегистрироваться на этом сайте — аккаунты из локальной версии здесь не видны.</p>`;
       els.results.hidden = false;
       return;
     }
@@ -973,14 +988,21 @@
     }
   }
 
-  async function deleteMessage(messageId) {
+  async function deleteMessage(messageId, mode = "both") {
     if (!state.peer) return;
     try {
       const data = await api("/api/chat/delete", {
-        json: { username: state.peer.username, message_id: messageId },
+        json: { username: state.peer.username, message_id: messageId, mode },
       });
-      upsertMessage(data.message);
-      toast("Сообщение удалено");
+      if (mode === "me") {
+        state.messages = state.messages.filter((item) => item.id !== messageId);
+        state.sig = "";
+        applyMessages(state.messages, false);
+        toast("Сообщение скрыто только у тебя");
+      } else {
+        upsertMessage(data.message);
+        toast("Сообщение удалено у вас двоих");
+      }
       refreshList(true);
     } catch (error) {
       toast(error.message, true);
@@ -1211,7 +1233,8 @@
     const items = Array.isArray(state.shop?.gift_items) ? state.shop.gift_items : [];
     const item = items.find((entry) => entry.id === state.giftDetailId);
     if (!item) return;
-    const maxQty = Math.max(1, Number(item.remaining) || 1);
+    const maxQty = Math.max(0, Number(item.remaining) || 0);
+    if (!maxQty) return;
     const target = $("#chatGiftTarget")?.value || "";
     const note = $("#chatGiftNote")?.value || "";
     state.giftQty = Math.min(maxQty, Math.max(1, state.giftQty + delta));
@@ -1228,10 +1251,11 @@
       return;
     }
     const coins = Number(data?.coins) || 0;
-    const maxQty = Math.max(1, Number(item.remaining) || 1);
-    state.giftQty = Math.min(maxQty, Math.max(1, state.giftQty || 1));
+    const maxQty = Math.max(0, Number(item.remaining) || 0);
+    const soldOut = maxQty <= 0;
+    state.giftQty = soldOut ? 0 : Math.min(maxQty, Math.max(1, state.giftQty || 1));
     const total = item.price * state.giftQty;
-    const canPay = coins >= total;
+    const canPay = !soldOut && coins >= total;
     giftBody.innerHTML = `<div class="chat-gift">
       ${state.giftCustom ? `<label class="chat-gift-note"><span>Получатель</span><input id="chatGiftTarget" type="text" maxlength="32" placeholder="Юзернейм" autocomplete="off" value="${esc(state.giftTarget)}"></label>` : ""}
       <div class="chat-gift">
@@ -1240,11 +1264,12 @@
           <div class="chat-gift-detail-copy">
             <p class="chat-gift-eyebrow">Подарок № ${item.edition}</p>
             <h3 class="chat-gift-detail-name">${esc(item.name)}</h3>
-            <p class="chat-gift-detail-meta">Выпущено: ${item.issued} · Осталось: ${item.remaining}</p>
+            <p class="chat-gift-detail-meta">Выпущено: ${fmtNum(item.issued)} · Осталось: ${fmtNum(item.remaining)}</p>
             <p class="chat-gift-detail-price">${icon("i-coin")}${item.price}${state.giftQty > 1 ? ` × ${state.giftQty}` : ""}</p>
           </div>
         </div>
       </div>
+      ${soldOut ? `<p class="chat-gift-soldout">Все ${fmtNum(item.limit)} подарков выпущены — отправка закрыта.</p>` : `
       <div class="chat-gift-qty">
         <span>Количество подарков</span>
         <div class="chat-gift-qty-control">
@@ -1252,8 +1277,8 @@
           <strong id="chatGiftQtyValue">${state.giftQty}</strong>
           <button type="button" data-chat-gift-qty="1" aria-label="Увеличить количество"${state.giftQty >= maxQty ? " disabled" : ""}>+</button>
         </div>
-        <small>Итого: <b>${total}</b> Neex coins</small>
-      </div>
+        <small>Итого: <b>${fmtNum(total)}</b> Neex coins</small>
+      </div>`}
       <label class="chat-gift-note"><span>Подпись</span><input id="chatGiftNote" type="text" maxlength="120" placeholder="Например: за лучший плейлист" autocomplete="off"></label>
       <button class="chat-gift-send-btn" type="button" data-chat-gift-send="${esc(item.id)}"${canPay ? "" : " disabled"}>Отправить подарок</button>
       <p class="chat-gift-balance">Баланс: <strong>${coins}</strong> Neex coins</p>
@@ -1572,22 +1597,25 @@
       if (message) startEdit(message);
       return;
     }
+    const removeMine = event.target.closest("[data-chat-delete-mine]");
     const remove = event.target.closest("[data-chat-delete]");
-    if (remove) {
-      const id = remove.dataset.chatDelete;
-      if (state.confirmDelete !== id) {
-        state.confirmDelete = id;
+    const target = removeMine || remove;
+    if (target) {
+      const id = removeMine ? removeMine.dataset.chatDeleteMine : remove.dataset.chatDelete;
+      const key = (removeMine ? "me:" : "both:") + id;
+      if (state.confirmDelete !== key) {
+        state.confirmDelete = key;
         window.clearTimeout(state.confirmDeleteTimer);
-        remove.classList.add("is-armed");
-        toast("Нажми ещё раз, чтобы удалить");
+        target.classList.add("is-armed");
+        toast(removeMine ? "Нажми ещё раз — скроем у тебя" : "Нажми ещё раз — удалим у вас двоих");
         state.confirmDeleteTimer = window.setTimeout(() => {
           state.confirmDelete = "";
-          remove.classList.remove("is-armed");
+          target.classList.remove("is-armed");
         }, 2600);
         return;
       }
       state.confirmDelete = "";
-      deleteMessage(id);
+      deleteMessage(id, removeMine ? "me" : "both");
       return;
     }
     if (event.pointerType === "touch" || window.matchMedia("(pointer: coarse)").matches) {
