@@ -1,5 +1,24 @@
 # Neex — деплой на бесплатный хостинг
 
+## Фактический деплой (Railway)
+
+Рабочая версия: `https://neex-production.up.railway.app/`
+Проект Railway: `7d007640-0d89-436d-9e86-8ec6504b9c48`, сервис `neex`.
+
+Деплой из папки сайта через Railway CLI:
+```powershell
+railway up --detach -y --service neex
+```
+
+Обязательные переменные окружения сервиса:
+`NEEX_ENV=prod`, `NEEX_ALLOW_REMOTE=1`, `NEEX_TRUST_PROXY=1`,
+`NEEX_DESKTOP=0`, `NEEX_COOKIE_SECURE=1`, `NEEX_BASE_URL=https://neex-production.up.railway.app`,
+`NEEX_SECRET=<постоянный случайный ключ>`, `NEEX_DB_URL=sqlite:////data/neex.db`.
+Том `neex-volume` смонтирован в `/data` — без него база и аккаунты теряются при каждом деплое.
+Почта и SMS не настроены (`console`), поэтому письма подтверждения не отправляются; аккаунт при этом работает сразу.
+
+Ниже — исходная инструкция_for Render (альтернативный вариант).
+
 Коротко: сайт ставится на **Render** (бесплатный веб-сервис, HTTPS и поддомен
 `*.onrender.com`), база данных — **Supabase Postgres** (бесплатный тариф).
 Render не хранит файлы между перезапусками, поэтому музыка и обложки —
