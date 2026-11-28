@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Neex</string>
+    <!-- Адрес сайта. Замени на свой после деплоя на Render. -->
+    <string name="app_url" translatable="false">https://neex-production.up.railway.app/</string>
+</resources>
