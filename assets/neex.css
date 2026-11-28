@@ -1323,6 +1323,20 @@ body.has-player .toast-stack { bottom: calc(var(--player-h) + 36px + env(safe-ar
   .blood, .blood svg { transition: none; }
 }
 
+/* Кнопки результата поиска (стили были в preview.css, который больше не подключается) */
+.result-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.result-icon {
+  width: 33px; height: 33px; padding: 0;
+  display: inline-grid; place-items: center;
+  border: 1px solid var(--line); border-radius: 50%;
+  background: rgba(255, 255, 255, .03); color: #fff;
+  cursor: pointer;
+  transition: background .18s ease, color .18s ease, border-color .18s ease;
+}
+.result-icon .icon { width: 13px; height: 13px; }
+.result-icon:hover { background: #fff; border-color: #fff; color: #050505; }
+@media (max-width: 640px) { .result-actions { grid-column: 2; justify-self: start; justify-content: flex-start; } }
+
 /* ------------------------------------------------------- текст песни */
 .lyrics-overlay {
   position: fixed;
@@ -1346,6 +1360,7 @@ body.has-player .toast-stack { bottom: calc(var(--player-h) + 36px + env(safe-ar
   flex-direction: column;
   width: min(720px, 100%);
   height: min(76vh, 680px);
+  height: min(76dvh, 680px);
   border: 1px solid rgba(255, 255, 255, .16);
   border-radius: 22px;
   background:
@@ -1364,52 +1379,58 @@ body.has-player .toast-stack { bottom: calc(var(--player-h) + 36px + env(safe-ar
 .lyrics-heading { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .lyrics-heading strong { font-size: 19px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lyrics-heading span { font-size: 12px; color: var(--muted); }
-.lyrics-close { width: 36px; height: 36px; flex: 0 0 auto; border: 1px solid rgba(255,255,255,.14); border-radius: 10px; background: rgba(255,255,255,.05); color: var(--muted); }
-.lyrics-close:hover { color: #fff; border-color: rgba(255,255,255,.36); background: rgba(255,255,255,.1); }
+.lyrics-close { width: 38px; height: 38px; flex: 0 0 auto; border: 1px solid var(--line); border-radius: 50%; background: rgba(255,255,255,.04); color: var(--muted); transition: background .18s ease, color .18s ease, border-color .18s ease; }
+.lyrics-close:hover { color: #fff; border-color: rgba(255,255,255,.45); background: rgba(255,255,255,.1); }
 .lyrics-close .icon { width: 16px; height: 16px; }
 .lyrics-scroll { flex: 1; overflow-y: auto; padding: 42px 48px 90px; scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
 .lyric-line {
-  margin: 0 0 24px;
-  font-size: 27px;
-  line-height: 1.3;
+  margin: 0 0 26px;
+  font-size: clamp(22px, 2.4vw, 30px);
+  line-height: 1.28;
   font-weight: 800;
-  letter-spacing: -.02em;
-  color: rgba(255, 255, 255, .22);
+  letter-spacing: -.025em;
+  color: rgba(255, 255, 255, .5);
   transition: color .2s ease, text-shadow .2s ease, transform .2s ease;
 }
-.lyric-line.is-past { color: rgba(255, 255, 255, .45); }
+.lyric-line.is-past { color: rgba(255, 255, 255, .36); }
 .lyric-line.is-active {
   color: #fff;
-  text-shadow: 0 0 22px rgba(255, 255, 255, .7), 0 0 60px rgba(160, 210, 255, .35);
-  transform: translateX(6px);
+  text-shadow: 0 0 24px rgba(255, 255, 255, .45), 0 0 54px rgba(255, 255, 255, .12);
+  transform: translateX(4px);
 }
 .lyrics-empty { margin: 0; color: var(--muted); font-size: 16px; line-height: 1.7; }
 .lyrics-btn {
-  min-width: 74px;
-  height: 36px;
-  padding: 0 14px;
-  border: 1px solid rgba(255, 255, 255, .28);
-  border-radius: 9px;
-  background: #111;
-  color: #fff;
-  font-size: 11px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: .08em;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 40px; padding: 0 13px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: rgba(255, 255, 255, .035); color: #e8e8e8;
+  font-size: 11px; font-weight: 700; line-height: 1; letter-spacing: .06em;
   text-transform: uppercase;
-  transition: background .18s ease, border-color .18s ease, box-shadow .18s ease;
+  transition: background .18s ease, border-color .18s ease, box-shadow .18s ease, color .18s ease;
 }
-.lyrics-btn:hover { background: #1c1c1c; border-color: rgba(255, 255, 255, .55); }
+.lyrics-btn .icon { width: 15px; height: 15px; color: #bdbdbd; }
+.lyrics-btn::after {
+  content: ""; width: 5px; height: 5px; border-radius: 50%;
+  background: #fff; opacity: 0;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, .08);
+  transition: opacity .18s ease;
+}
+.lyrics-btn:hover { background: rgba(255, 255, 255, .08); border-color: rgba(255,255,255,.42); color: #fff; }
 .lyrics-btn[aria-pressed="true"] {
-  background: #1c1c1c;
+  background: rgba(255, 255, 255, .11);
+  border-color: rgba(255, 255, 255, .6);
   color: #fff;
-  border-color: #fff;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .25), 0 0 20px rgba(255, 255, 255, .18);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.06), 0 0 18px rgba(255,255,255,.12);
 }
+.lyrics-btn[aria-pressed="true"] .icon { color: #fff; }
+.lyrics-btn[aria-pressed="true"]::after { opacity: 1; }
 @media (max-width: 720px) {
   .lyrics-overlay { padding: 10px; }
-  .lyrics-panel { height: 82vh; border-radius: 18px; }
+  .lyrics-panel { height: 82vh; height: 82dvh; border-radius: 18px; }
   .lyrics-head { padding: 18px 18px 14px; }
   .lyrics-scroll { padding: 28px 22px 70px; }
   .lyric-line { font-size: 21px; margin-bottom: 18px; }
+}
+@media (hover: none), (pointer: coarse) {
+  .lyrics-btn { height: 44px; }
 }
