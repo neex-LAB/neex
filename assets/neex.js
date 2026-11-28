@@ -33,6 +33,11 @@
     dockVisible: false,
     volume: 0.85,
     lastVolume: 0.85,
+    lyrics: null,
+    lyricsActive: -1,
+    lyricsOpen: false,
+    lyricsFrame: 0,
+    lyricsLoading: false,
   };
 
   /* ---------------------------------------------------------------- utils */
@@ -371,6 +376,7 @@
       localStorage.setItem("neex.lastTrack", id);
     } catch (error) { /* приватный режим */ }
     showPlayer();
+    if (changed && state.lyricsOpen) loadLyrics(id);
     if (changed) {
       audio.src = `/api/audio/${encodeURIComponent(id)}`;
       audio.load();
@@ -451,6 +457,7 @@
   }
 
   function resetPlayer() {
+    closeLyrics();
     audio.pause();
     audio.removeAttribute("src");
     audio.load();
@@ -510,11 +517,93 @@
     } catch (error) { /* ignore */ }
   }
 
+  function updateLyricsHighlight() {
+    if (!state.lyricsOpen || !state.lyrics) return;
+    const lines = Array.isArray(state.lyrics.lines) ? state.lyrics.lines : [];
+    if (!lines.length) return;
+    const current = Number(audio.currentTime) || 0;
+    let index = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (Number(lines[i].time) <= current) index = i;
+      else break;
+    }
+    if (index === state.lyricsActive) return;
+    const nodes = $$(".lyric-line", $("#lyricsLines"));
+    nodes.forEach((node, i) => {
+      node.classList.toggle("is-past", i < index);
+      node.classList.toggle("is-active", i === index);
+    });
+    state.lyricsActive = index;
+    const active = nodes[index];
+    const box = $("#lyricsLines");
+    if (active && box) {
+      box.scrollTo({ top: Math.max(0, active.offsetTop - box.clientHeight / 2 + active.clientHeight / 2), behavior: "smooth" });
+    }
+  }
+
+  function lyricsLoop() {
+    if (!state.lyricsOpen) return;
+    updateLyricsHighlight();
+    state.lyricsFrame = requestAnimationFrame(lyricsLoop);
+  }
+
+  function closeLyrics() {
+    state.lyricsOpen = false;
+    $("#lyricsOverlay").hidden = true;
+    $("#lyricsBtn").setAttribute("aria-pressed", "false");
+    cancelAnimationFrame(state.lyricsFrame);
+    state.lyricsFrame = 0;
+    state.lyricsActive = -1;
+  }
+
+  async function loadLyrics(trackId) {
+    if (!trackId) return;
+    const track = trackById(trackId);
+    $("#lyricsTitle").textContent = track ? (track.title || "Трек") : "Трек";
+    $("#lyricsArtist").textContent = track ? (track.artist || "") : "";
+    $("#lyricsLines").innerHTML = '<p class="lyrics-empty">Загружаем текст…</p>';
+    state.lyrics = null;
+    state.lyricsActive = -1;
+    state.lyricsLoading = true;
+    try {
+      const data = await api("/api/lyrics/" + encodeURIComponent(trackId));
+      state.lyrics = data;
+      const lines = Array.isArray(data.lines) ? data.lines : [];
+      if (!lines.length) {
+        const plain = data.plain || data.note || "Текст для этой песни не найден.";
+        $("#lyricsLines").innerHTML = `<p class="lyrics-empty">${esc(plain).replace(/\n/g, "<br>")}</p>`;
+        return;
+      }
+      $("#lyricsLines").innerHTML = lines.map((line, i) =>
+        `<p class="lyric-line" data-index="${i}">${esc(line.text)}</p>`
+      ).join("");
+      updateLyricsHighlight();
+    } catch (error) {
+      $("#lyricsLines").innerHTML = `<p class="lyrics-empty">${esc(error.message || "Не удалось загрузить текст")}</p>`;
+    } finally {
+      state.lyricsLoading = false;
+    }
+  }
+
   function wirePlayer() {
     $("#playBtn").addEventListener("click", togglePlay);
     $("#prevBtn").addEventListener("click", prevTrack);
     $("#nextBtn").addEventListener("click", () => nextTrack(false));
     $("#playerClose").addEventListener("click", () => resetPlayer());
+    $("#lyricsBtn").addEventListener("click", () => {
+      if (state.lyricsOpen) {
+        closeLyrics();
+        return;
+      }
+      if (!state.currentId) return;
+      state.lyricsOpen = true;
+      $("#lyricsOverlay").hidden = false;
+      $("#lyricsBtn").setAttribute("aria-pressed", "true");
+      loadLyrics(state.currentId);
+      lyricsLoop();
+    });
+    $("#lyricsClose").addEventListener("click", closeLyrics);
+    $("#lyricsBackdrop").addEventListener("click", closeLyrics);
     $("#shuffleBtn").addEventListener("click", () => {
       state.shuffle = !state.shuffle;
       $("#shuffleBtn").setAttribute("aria-pressed", state.shuffle ? "true" : "false");
@@ -532,6 +621,7 @@
       $("#seek").value = String(value);
       paintRange($("#seek"), value, 1000);
       updateWaveProgress(current, duration);
+      updateLyricsHighlight();
       if ("mediaSession" in navigator && duration > 0) {
         try {
           navigator.mediaSession.setPositionState({ duration, playbackRate: audio.playbackRate || 1, position: Math.min(current, duration) });
