@@ -1639,6 +1639,10 @@
 
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
+        if (state.lyricsOpen) {
+          closeLyrics();
+          return;
+        }
         if (closeTopModal()) return;
         if (!$("#appMenu").hidden) {
           setMenuOpen(false);
