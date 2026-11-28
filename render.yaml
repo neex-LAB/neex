@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: neex
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py --no-browser
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: NEEX_ENV
+        value: prod
+      - key: NEEX_ALLOW_REMOTE
+        value: "1"
+      - key: NEEX_TRUST_PROXY
+        value: "1"
+      - key: NEEX_DESKTOP
+        value: "0"
+      - key: NEEX_COOKIE_SECURE
+        value: "1"
+      - key: NEEX_BASE_URL
+        sync: false
+      - key: NEEX_SECRET
+        generateValue: true
+      - key: NEEX_DB_URL
+        sync: false
+      - key: NEEX_MAIL_PROVIDER
+        value: brevo
+      - key: NEEX_BREVO_API_KEY
+        sync: false
+      - key: NEEX_MAIL_FROM
+        sync: false
+      - key: NEEX_MAIL_FROM_NAME
+        value: Neex
+      - key: NEEX_SMS_PROVIDER
+        value: smsru
+      - key: NEEX_SMSRU_API_KEY
+        sync: false
+      - key: NEEX_GOOGLE_CLIENT_ID
+        sync: false
+      - key: NEEX_GOOGLE_CLIENT_SECRET
+        sync: false
