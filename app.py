@@ -33,6 +33,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+try:
+    import yaml
+except Exception:
+    yaml = None
+
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -367,6 +373,49 @@ def public_track(track: dict) -> dict:
     }
 
 
+def prepare_persistent_dirs() -> None:
+    """На удалённом сервере храним библиотеку и файлы на постоянном томе /data."""
+    root = Path("/data")
+    if not remote_allowed() or not root.exists():
+        return
+    for folder in ("music", "covers", "thumbs", "tmp", "lyrics"):
+        try:
+            (root / folder).mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            log(f"Не удалось создать /data/{folder}: {exc}")
+    for local, target in (
+        (MEDIA_DIR, root / "music"),
+        (COVERS_DIR, root / "covers"),
+        (TMP_DIR, root / "tmp"),
+        (THUMB_DIR, root / "thumbs"),
+        (LYRICS_DIR, root / "lyrics"),
+    ):
+        try:
+            if local.is_symlink():
+                continue
+            if local.exists():
+                # Папка из образа образа: переносим содержимое на постоянный том.
+                for child in list(local.iterdir()):
+                    destination = target / child.name
+                    if destination.exists():
+                        continue
+                    shutil.move(str(child), str(destination))
+                shutil.rmtree(local)
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.symlink_to(target, target_is_directory=True)
+        except Exception as exc:
+            log(f"Не удалось привязать {local.name} к тому: {exc}")
+    try:
+        library_on_volume = root / "library.json"
+        if not library_on_volume.exists():
+            library_on_volume.write_text('{"version":1,"tracks":[]}', encoding="utf-8")
+        if not LIBRARY_FILE.exists():
+            LIBRARY_FILE.parent.mkdir(parents=True, exist_ok=True)
+            LIBRARY_FILE.symlink_to(library_on_volume)
+    except Exception as exc:
+        log(f"Не удалось привязать library.json к тому: {exc}")
+
+
 def load_library() -> None:
     global TRACKS
     with _LIBRARY_LOCK:
@@ -403,10 +452,12 @@ def load_library() -> None:
 def save_library() -> None:
     with _LIBRARY_LOCK:
         payload = {"version": 1, "tracks": TRACKS}
-        tmp = LIBRARY_FILE.with_suffix(".tmp")
+        # Не подменяем сам симлинк: пишем сразу на постоянный том.
+        target = LIBRARY_FILE.resolve() if LIBRARY_FILE.is_symlink() else LIBRARY_FILE
+        tmp = target.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False, indent=1)
-        tmp.replace(LIBRARY_FILE)
+        tmp.replace(target)
 
 
 def get_tracks() -> list[dict]:
@@ -787,12 +838,46 @@ def parse_lrc(text: str) -> list[dict]:
     return lines
 
 
+def lyrics_cache_path(track_id: str) -> Path:
+    return LYRICS_DIR / (re.sub(r"[^a-zA-Z0-9_-]", "", track_id)[:80] + ".json")
+
+
+def save_lyrics_cache(track_id: str, result: dict) -> None:
+    try:
+        lyrics_cache_path(track_id).write_text(
+            json.dumps(result, ensure_ascii=False), encoding="utf-8"
+        )
+    except Exception as exc:
+        log(f"Не удалось сохранить текст песни: {exc}")
+
+
+def attach_lyrics_on_download(track_id: str, info: dict, title: str, artist: str) -> None:
+    """Сохраняем текст сразу при скачивании, чтобы он не зависел от поиска потом."""
+    if lyrics_cache_path(track_id).exists():
+        return
+    raw = info.get("lyrics")
+    if isinstance(raw, dict):
+        raw = raw.get("lyrics") or raw.get("text") or ""
+    raw = str(raw or "").strip()
+    if raw and re.search(r"\[\d{1,3}:\d{2}", raw):
+        lines = parse_lrc(raw)
+        if lines:
+            save_lyrics_cache(track_id, {
+                "ok": True, "lines": lines, "synced": True,
+                "source": "source", "title": title, "artist": artist,
+            })
+            return
+    result = lyrics_for_track(track_id)
+    if result.get("ok") and result.get("lines"):
+        save_lyrics_cache(track_id, result)
+
+
 def lyrics_for_track(track_id: str) -> dict:
     track = find_track(track_id)
     if not track:
         return {"ok": False, "lines": [], "error": "Трек не найден"}
 
-    cache_file = LYRICS_DIR / (re.sub(r"[^a-zA-Z0-9_-]", "", track_id)[:80] + ".json")
+    cache_file = lyrics_cache_path(track_id)
     if cache_file.is_file():
         try:
             return json.loads(cache_file.read_text(encoding="utf-8"))
@@ -837,10 +922,28 @@ def lyrics_for_track(track_id: str) -> dict:
         return {"ok": False, "lines": [], "note": "Текст песни не найден"}
 
     lines = parse_lrc(data.get("syncedLyrics") or "")
+    word_lines: list[list[dict]] = []
+    if yaml is not None and data.get("lyricsfile"):
+        try:
+            doc = yaml.safe_load(data["lyricsfile"]) or {}
+            for entry in doc.get("lines") or []:
+                words = []
+                for word in entry.get("words") or []:
+                    stamp = int(word.get("start_ms") or 0) / 1000
+                    text = str(word.get("text") or "")
+                    if text:
+                        words.append({"text": text, "time": round(stamp, 3)})
+                if words:
+                    word_lines.append(words)
+        except Exception:
+            word_lines = []
+    for index, line in enumerate(lines):
+        line["words"] = word_lines[index] if index < len(word_lines) else []
     result = {
         "ok": True,
         "lines": lines,
         "synced": bool(lines),
+        "wordSync": bool(word_lines),
         "source": "LRCLIB",
         "title": data.get("trackName") or title,
         "artist": data.get("artistName") or artist,
@@ -849,10 +952,7 @@ def lyrics_for_track(track_id: str) -> dict:
         result["note"] = "Синхронизированный текст не найден"
         if data.get("plainLyrics"):
             result["plain"] = data["plainLyrics"]
-    try:
-        cache_file.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+    save_lyrics_cache(track_id, result)
     return result
 
 
@@ -1035,6 +1135,7 @@ def finalize_downloaded_media(job_id: str, info: dict, temp_dir: Path) -> None:
         "cover": cover_name,
     }
     add_track(track)
+    attach_lyrics_on_download(track_id, info, title, artist)
     shutil.rmtree(temp_dir, ignore_errors=True)
     public = public_track(track)
     update_job(
@@ -2628,6 +2729,7 @@ def main() -> int:
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
+    prepare_persistent_dirs()
     load_library()
     log(f"Р—Р°РїСѓСЃРє Neex {APP_VERSION}; С‚СЂРµРєРѕРІ: {len(TRACKS)}; yt-dlp: {bool(yt_dlp)}; ffmpeg: {bool(FFMPEG)}")
     try:
