@@ -87,7 +87,14 @@
     try {
       response = await fetch(path, opts);
     } catch (error) {
-      throw new Error("Neex не отвечает. Проверь соединение и попробуй снова.");
+      let alive = false;
+      try {
+        const ping = await fetch("/api/ping", { cache: "no-store", credentials: "same-origin" });
+        alive = ping.ok;
+      } catch (unused) { /* сеть недоступна */ }
+      throw new Error(alive
+        ? "Neex сейчас просыпается после перерыва. Повтори через 10–20 секунд."
+        : "Нет соединения с интернетом. Проверь сеть и попробуй снова.");
     }
     let data = null;
     try {
@@ -98,7 +105,9 @@
     if (data && data.csrf) state.csrf = data.csrf;
     if (data && data.providers) state.providers = data.providers;
     if (!response.ok) {
-      const message = (data && data.error) || `Ошибка ${response.status}`;
+      const message = (data && data.error) || (response.status >= 500
+        ? "Neex сейчас перезагружается. Повтори через 10–20 секунд."
+        : `Ошибка ${response.status}`);
       const failure = new Error(message);
       failure.status = response.status;
       failure.code = (data && data.code) || "";
@@ -228,7 +237,7 @@
       ${tabs("login")}
       <form class="auth-form" data-auth-form="login" novalidate>
         <label class="auth-field"><span>Email</span>
-          <input name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+          <input name="email" type="text" autocomplete="username" placeholder="email или юзернейм" required>
         </label>
         <label class="auth-field"><span>Пароль</span>
           <input name="password" type="password" autocomplete="current-password" placeholder="Твой пароль" required>
@@ -258,7 +267,7 @@
           <small data-username-status>4–32 символа: буквы, цифры и _. Только один на аккаунт.</small>
         </label>
         <label class="auth-field"><span>Email</span>
-          <input name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+          <input name="email" type="text" autocomplete="username" placeholder="email или юзернейм" required>
         </label>
         <label class="auth-field"><span>Пароль</span>
           <input name="password" type="password" autocomplete="new-password" minlength="10" placeholder="Минимум 10 символов" required>
@@ -280,7 +289,7 @@
       <button class="auth-back" type="button" data-auth-view="login">${icon("i-chevron-left")}Назад ко входу</button>
       <form class="auth-form" data-auth-form="forgot" novalidate>
         <label class="auth-field"><span>Email аккаунта</span>
-          <input name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+          <input name="email" type="text" autocomplete="username" placeholder="email или юзернейм" required>
         </label>
         ${state.forgotSent ? `<p class="auth-note">${state.resetUrl
           ? "Почта на этом сервере пока не подключена. Открой ссылку ниже, чтобы задать новый пароль — она действует один час."
@@ -531,7 +540,9 @@
       if (state.user) await refreshPlaylist();
     } catch (error) {
       setOnline(null);
-      if (state.user) {
+      // Only a real "not logged in" answer may drop the user. Network hiccups
+      // (Railway cold start) must not broadcast a fake logout to other modules.
+      if (error && (error.status === 401 || error.code === "auth_required")) {
         state.user = null;
         paintHeader();
       }
@@ -788,9 +799,11 @@
         state.verifyUrl = data.verification_url || "";
         state.notice = state.verifyUrl
           ? "Аккаунт создан. Почта на этом сервере пока не подключена — подтверди адрес кнопкой ниже."
-          : (data.verification_sent
-            ? "Аккаунт создан. Мы отправили письмо для подтверждения почты."
-            : "Аккаунт создан.");
+          : (data.verification_configured === false
+            ? "Аккаунт создан. Почта на сервере не настроена, письмо не отправлено — аккаунт полностью работает."
+            : (data.verification_sent
+              ? "Аккаунт создан. Мы отправили письмо для подтверждения почты."
+              : "Аккаунт создан."));
         openAuth("account");
         toast("Аккаунт создан");
       } else if (type === "username") {
