@@ -151,6 +151,7 @@ body.auth-open { overflow: hidden; }
   transition: background .2s ease, color .2s ease, transform .2s var(--ease);
 }
 .auth-submit:hover:not(:disabled) { background: #d8d8d8; border-color: #d8d8d8; transform: translateY(-1px); }
+.auth-submit { border-radius: 10px; }
 .auth-verify-link {
   display: flex; align-items: center; justify-content: center;
   margin-bottom: 10px; text-decoration: none;
