@@ -1,1 +1,1 @@
-web: python app.py --no-browser
+web: sh -c 'mkdir -p /data/music /data/covers /data/thumbs /data/tmp /data/lyrics; for d in music covers thumbs tmp; do [ -e "$d" ] || ln -s "/data/$d" "$d"; done; [ -e /data/library.json ] || printf "%s" "{\"tracks\":[]}" > /data/library.json; [ -e data/lyrics ] || ln -s /data/lyrics data/lyrics; [ -e data/library.json ] || { mkdir -p data; ln -s /data/library.json data/library.json; }; exec python app.py --no-browser'
