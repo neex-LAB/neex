@@ -93,19 +93,35 @@
     return hash >>> 0;
   }
 
+  function csrfFromCookie() {
+    const match = document.cookie.match(/(?:^|;\s*)neex_csrf=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : "";
+  }
+
   async function api(path, options = {}) {
-    const opts = { cache: "no-store", ...options };
+    const opts = { cache: "no-store", credentials: "same-origin", ...options };
     if (opts.json !== undefined) {
       opts.body = JSON.stringify(opts.json);
       opts.headers = { ...(opts.headers || {}), "Content-Type": "application/json" };
       delete opts.json;
       opts.method = opts.method || "POST";
     }
+    if (opts.method && opts.method !== "GET") {
+      const token = csrfFromCookie();
+      if (token) opts.headers = { ...(opts.headers || {}), "X-CSRF-Token": token };
+    }
     let response;
     try {
       response = await fetch(path, opts);
     } catch (error) {
-      throw new Error("Neex не отвечает. Проверь соединение и попробуй снова.");
+      let alive = false;
+      try {
+        const ping = await fetch("/api/ping", { cache: "no-store", credentials: "same-origin" });
+        alive = ping.ok;
+      } catch (unused) { /* сеть недоступна */ }
+      throw new Error(alive
+        ? "Neex сейчас просыпается после перерыва. Повтори через 10–20 секунд."
+        : "Нет соединения с интернетом. Проверь сеть и попробуй снова.");
     }
     let data = null;
     try {
@@ -114,7 +130,9 @@
       data = null;
     }
     if (!response.ok) {
-      throw new Error((data && data.error) || `Ошибка ${response.status}`);
+      throw new Error((data && data.error) || (response.status >= 500
+        ? "Neex сейчас перезагружается. Повтори через 10–20 секунд."
+        : `Ошибка ${response.status}`));
     }
     return data;
   }
@@ -669,8 +687,8 @@
     const buttonLabel = item.archive ? "Файлы" : "Скачать";
     const buttonIcon = item.archive ? "i-folder" : "i-download";
     const sourceUrl = item.url || "";
-    const preview = item.embed
-      ? `<button class="result-icon" type="button" data-search-preview data-index="${index}" aria-label="Слушать ${esc(item.title)}" title="Слушать">${icon("i-play")}</button>`
+    const preview = item.embed || item.url
+      ? `<button class="result-icon" type="button" data-search-play data-index="${index}" aria-label="Слушать ${esc(item.title)}" title="Слушать в Neex">${icon("i-play")}</button>`
       : "";
     const openLink = sourceUrl
       ? `<a class="result-icon" href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Открыть источник" title="Открыть источник">${icon("i-arrow-up-right")}</a>`
@@ -721,13 +739,16 @@
     $$("[data-search-download]", $("#searchResults")).forEach((button) => {
       button.addEventListener("click", () => handleResultDownload(button));
     });
+    $$("[data-search-play]", $("#searchResults")).forEach((button) => {
+      button.addEventListener("click", () => handleResultDownload(button, true));
+    });
   }
 
   function renderSearchError(error) {
     $("#searchResults").innerHTML = `<div class="search-empty"><strong>Поиск не сработал</strong>${esc(error.message || "Не удалось получить результаты. Проверь интернет.")}</div>`;
   }
 
-  async function handleResultDownload(button) {
+  async function handleResultDownload(button, autoplay = false) {
     const item = state.searchResults[Number(button.dataset.index)];
     if (!item) return;
     if (item.archive) {
@@ -736,14 +757,15 @@
     }
     button.disabled = true;
     const label = button.querySelector("span");
-    if (label) label.textContent = "В очереди";
+    if (label) label.textContent = autoplay ? "Загрузка…" : "В очереди";
     const job = await startDownload({ url: item.url, title: item.title, artist: item.artist });
     if (job) {
+      if (autoplay) state.pendingPlayJob = job.id;
       button.dataset.job = job.id;
       syncDownloadButtons();
     } else {
       button.disabled = false;
-      if (label) label.textContent = "Скачать";
+      if (label) label.textContent = autoplay ? "Слушать" : "Скачать";
     }
   }
 
@@ -995,9 +1017,22 @@
     const results = await Promise.allSettled(
       active.map((job) => api("/api/job/" + encodeURIComponent(job.id)))
     );
-    results.forEach((result) => {
+    state.jobFails = state.jobFails || {};
+    results.forEach((result, index) => {
       if (result.status === "fulfilled" && result.value && result.value.job) {
+        state.jobFails[active[index].id] = 0;
         ingestJob(result.value.job);
+        return;
+      }
+      const job = active[index];
+      const gone = result.reason && result.reason.status === 404;
+      state.jobFails[job.id] = (state.jobFails[job.id] || 0) + 1;
+      if (gone || state.jobFails[job.id] >= 5) {
+        ingestJob({
+          id: job.id,
+          status: "error",
+          error: gone ? "Задача потеряна при перезапуске сервера" : "Не удалось получить статус задачи",
+        });
       }
     });
     renderJobs();
@@ -1012,7 +1047,25 @@
     if (job.local) return;
     if (job.status === "done" && before !== "done") {
       toast(`«${job.title || (job.track && job.track.title) || "Трек"}» в плейлисте`);
-      loadLibrary().catch((error) => toast(error.message, true));
+      const mustPlay = state.pendingPlayJob === job.id;
+      if (mustPlay) state.pendingPlayJob = "";
+      (async () => {
+        const trackId = job.track && job.track.id;
+        if (trackId) {
+          try {
+            const playlist = await api("/api/playlist");
+            if (!(playlist.track_ids || []).includes(trackId)) {
+              await api("/api/playlist/toggle", { json: { track_id: trackId } });
+            }
+          } catch (error) { /* покажем трек из общей библиотеки */ }
+        }
+        await loadLibrary();
+        if (!mustPlay) return;
+        const track = state.tracks.find((entry) => entry.id === trackId)
+          || state.tracks.find((entry) => entry.title === job.title && entry.artist === job.artist)
+          || state.tracks[state.tracks.length - 1];
+        if (track) selectTrack(track.id, true);
+      })().catch((error) => toast(error.message, true));
     }
     if (job.status === "error" && before !== "error") {
       toast(job.error || job.message || "Не удалось скачать трек", true);
