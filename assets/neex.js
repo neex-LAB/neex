@@ -527,18 +527,36 @@
       if (Number(lines[i].time) <= current) index = i;
       else break;
     }
-    if (index === state.lyricsActive) return;
     const nodes = $$(".lyric-line", $("#lyricsLines"));
-    nodes.forEach((node, i) => {
-      node.classList.toggle("is-past", i < index);
-      node.classList.toggle("is-active", i === index);
-    });
-    state.lyricsActive = index;
-    const active = nodes[index];
-    const box = $("#lyricsLines");
-    if (active && box) {
-      box.scrollTo({ top: Math.max(0, active.offsetTop - box.clientHeight / 2 + active.clientHeight / 2), behavior: "smooth" });
+    if (index !== state.lyricsActive) {
+      $$(".lyric-word", $("#lyricsLines")).forEach((word) => word.classList.remove("is-sung", "is-current"));
+      nodes.forEach((node, i) => {
+        node.classList.toggle("is-past", i < index);
+        node.classList.toggle("is-active", i === index);
+      });
+      state.lyricsActive = index;
+      state.lyricsWordIndex = -1;
+      const active = nodes[index];
+      const box = $("#lyricsLines");
+      if (active && box) {
+        box.scrollTo({ top: Math.max(0, active.offsetTop - box.clientHeight / 2 + active.clientHeight / 2), behavior: "smooth" });
+      }
     }
+    const activeNode = nodes[index];
+    if (!activeNode) return;
+    const words = $$(".lyric-word", activeNode);
+    if (!words.length) return;
+    let wordIndex = -1;
+    for (let i = 0; i < words.length; i++) {
+      if (Number(words[i].dataset.time) <= current) wordIndex = i;
+      else break;
+    }
+    if (wordIndex === state.lyricsWordIndex) return;
+    words.forEach((word, i) => {
+      word.classList.toggle("is-sung", i <= wordIndex);
+      word.classList.toggle("is-current", i === wordIndex);
+    });
+    state.lyricsWordIndex = wordIndex;
   }
 
   function lyricsLoop() {
@@ -574,9 +592,14 @@
         $("#lyricsLines").innerHTML = `<p class="lyrics-empty">${esc(plain).replace(/\n/g, "<br>")}</p>`;
         return;
       }
-      $("#lyricsLines").innerHTML = lines.map((line, i) =>
-        `<p class="lyric-line" data-index="${i}">${esc(line.text)}</p>`
-      ).join("");
+      $("#lyricsLines").innerHTML = lines.map((line, i) => {
+        const words = Array.isArray(line.words) ? line.words : [];
+        const content = words.length
+          ? words.map((word) => `<span class="lyric-word" data-time="${Number(word.time) || 0}">${esc(word.text)}</span>`).join("")
+          : esc(line.text);
+        return `<p class="lyric-line" data-index="${i}">${content}</p>`;
+      }).join("");
+      state.lyricsWordIndex = -1;
       updateLyricsHighlight();
     } catch (error) {
       $("#lyricsLines").innerHTML = `<p class="lyrics-empty">${esc(error.message || "Не удалось загрузить текст")}</p>`;
