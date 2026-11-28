@@ -54,6 +54,7 @@ from sqlalchemy import (
     event,
     func,
     inspect,
+    or_,
     select,
     text,
 )
@@ -125,7 +126,7 @@ SHOP_GIFTS: list[dict[str, Any]] = [
         "desc": "Оригинальная пресс-форма Neex. Чёрный фон, тишина внутри.",
         "price": 1000,
         "cls": "cos-vinyl",
-        "limit": 25,
+        "limit": 100000,
     },
 ]
 GIFT_BY_ID = {item["id"]: item for item in SHOP_GIFTS}
@@ -388,6 +389,7 @@ class ChatMessage(Base):
     edited_at: Mapped[datetime | None] = mapped_column(DateTime)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
     read_at: Mapped[datetime | None] = mapped_column(DateTime)
+    hidden_for: Mapped[list | None] = mapped_column(JSON, default=list)
 
 
 class UserCosmetic(Base):
@@ -473,6 +475,7 @@ class AuthService:
         # Эфемерные отметки «печатает…»: живут только в памяти процесса.
         self._typing: dict[str, dict[str, float]] = {}
         self._typing_lock = threading.Lock()
+        self._shop_lock = threading.RLock()
 
         self.secret = self._read_secret(base_dir)
         db_url = (os.environ.get("NEEX_DB_URL") or "").strip()
@@ -569,6 +572,7 @@ class AuthService:
                         "reactions": "JSON" if is_pg else "TEXT",
                         "edited_at": "TIMESTAMP",
                         "deleted_at": "TIMESTAMP",
+                        "hidden_for": "JSON" if is_pg else "TEXT",
                     }
                     for name, ddl in additions.items():
                         if name not in columns:
@@ -956,7 +960,10 @@ class AuthService:
         sent = self._send_email(user.email or "", "Подтверди почту в Neex", text, html_body)
         # В локальном режиме письмо некуда отправить — отдаём ссылку прямо в интерфейс.
         dev_link = link if (self.mail_provider == "console" and self.env != "prod") else ""
-        return {"sent": sent, "link": dev_link}
+        configured = self.mail_provider not in ("console", "", "none")
+        if not configured:
+            sent = False
+        return {"sent": sent, "link": dev_link, "configured": configured}
 
     def register(self, email: str, password: str, display_name: str, ip: str, user_agent: str, username: str = "") -> dict:
         self._rate_limit(f"register:ip:{self.ip_hash(ip)}", 5, 3600)
@@ -982,6 +989,9 @@ class AuthService:
             try:
                 db.flush()
             except IntegrityError as exc:
+                text = str(exc).lower()
+                if "email" in text:
+                    raise AuthError("Аккаунт с таким email уже есть. Войди или восстанови пароль.", 409, "email_taken") from exc
                 raise AuthError("Этот юзернейм уже занят. Придумай другой.", 409, "username_taken") from exc
             self._audit(db, user.id, "register", ip, user_agent, {"method": "email"})
             token = self._issue_session(db, user, ip, user_agent)
@@ -994,6 +1004,7 @@ class AuthService:
                 "token": token,
                 "verification_sent": verification["sent"],
                 "verification_url": verification["link"],
+                "verification_configured": verification["configured"],
             }
 
     def username_status(self, raw: str) -> dict:
@@ -1069,14 +1080,16 @@ class AuthService:
         self._rate_limit(f"login:email:{hashlib.sha256(normalized.encode()).hexdigest()[:24]}", 8, 900)
         with self.db() as db:
             user = db.scalar(select(User).where(func.lower(User.email) == normalized)) if normalized else None
+            if not user and normalized and "@" not in normalized:
+                user = db.scalar(select(User).where(func.lower(User.username) == normalized))
             if not user or not user.password_hash or user.status != "active":
                 self._audit(db, user.id if user else None, "login_failed", ip, user_agent)
-                raise AuthError("Неверный email или пароль", 401, "invalid_credentials")
+                raise AuthError("Неверный логин или пароль", 401, "invalid_credentials")
             try:
                 self.ph.verify(user.password_hash, password or "")
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 self._audit(db, user.id, "login_failed", ip, user_agent)
-                raise AuthError("Неверный email или пароль", 401, "invalid_credentials")
+                raise AuthError("Неверный логин или пароль", 401, "invalid_credentials")
             if self.ph.check_needs_rehash(user.password_hash):
                 user.password_hash = self.ph.hash(password)
             token = self._issue_session(db, user, ip, user_agent)
@@ -1084,8 +1097,19 @@ class AuthService:
             return {"user": self._user_public(user), "token": token}
 
     def me(self, token: str, csrf_cookie: str) -> tuple[dict | None, str, bool]:
-        csrf = csrf_cookie if csrf_cookie and len(csrf_cookie) >= 24 else _random_token(24)
-        new_csrf = csrf != csrf_cookie
+        if csrf_cookie and len(csrf_cookie) >= 24:
+            csrf = csrf_cookie
+            new_csrf = False
+        elif token:
+            # Deterministic per session: concurrent /api/auth/me calls cannot
+            # hand out two different CSRF tokens to the same browser.
+            csrf = hmac.new(
+                self.secret, f"csrf:{token}".encode("utf-8"), hashlib.sha256
+            ).hexdigest()[:32]
+            new_csrf = True
+        else:
+            csrf = _random_token(24)
+            new_csrf = True
         user = self.current_user(token)
         return user, csrf, new_csrf
 
@@ -1404,11 +1428,15 @@ class AuthService:
             identity = db.scalar(select(Identity).where(Identity.provider == "google", Identity.provider_user_id == subject))
             user = db.get(User, identity.user_id) if identity else None
             if not user:
-                user = db.scalar(select(User).where(func.lower(User.email) == email))
-                if not user:
-                    user = User(email=email, email_verified_at=utcnow(), display_name=name, avatar_url=avatar)
-                    db.add(user)
-                    db.flush()
+                existing = db.scalar(select(User).where(func.lower(User.email) == email))
+                if existing:
+                    raise AuthError(
+                        "Этот email уже привязан к аккаунту с паролем. Войди по паролю.",
+                        409, "email_taken",
+                    )
+                user = User(email=email, email_verified_at=utcnow(), display_name=name, avatar_url=avatar)
+                db.add(user)
+                db.flush()
                 db.add(Identity(
                     user_id=user.id,
                     provider="google",
@@ -1553,6 +1581,18 @@ class AuthService:
             },
         }
 
+    @staticmethod
+    def _hidden_for(message: ChatMessage, me_id: str) -> bool:
+        raw = message.hidden_for
+        if isinstance(raw, list):
+            return me_id in raw
+        if isinstance(raw, str):
+            try:
+                return me_id in json.loads(raw)
+            except (TypeError, ValueError):
+                return False
+        return False
+
     def _chat_messages_public(self, db: OrmSession, thread_id: str, me_id: str,
                               limit: int = 100) -> list[dict]:
         rows = db.scalars(
@@ -1561,6 +1601,7 @@ class AuthService:
             .order_by(ChatMessage.created_at.desc())
             .limit(limit)
         ).all()
+        rows = [row for row in rows if not self._hidden_for(row, me_id)]
         ordered = list(reversed(rows))
         known = {item.id: item for item in ordered}
         missing = {
@@ -1670,7 +1711,10 @@ class AuthService:
                     User.status == "active",
                     User.username.is_not(None),
                     User.id != me["id"],
-                    func.lower(User.username).like(f"%{escaped}%", escape="\\"),
+                    or_(
+                        func.lower(User.username).like(f"%{escaped}%", escape="\\"),
+                        func.lower(User.display_name).like(f"%{escaped}%", escape="\\"),
+                    ),
                 )
                 .order_by(func.lower(User.username))
                 .limit(20)
@@ -1860,7 +1904,8 @@ class AuthService:
             reply = db.get(ChatMessage, message.reply_to_id) if message.reply_to_id else None
             return {"ok": True, "message": self._chat_message_public(message, me["id"], reply)}
 
-    def chat_delete(self, token: str, username: str, message_id: str) -> dict:
+    def chat_delete(self, token: str, username: str, message_id: str,
+                    mode: str = "both") -> dict:
         me = self._chat_require(token)
         with self.db() as db:
             peer = self._chat_find_peer(db, username, me["id"])
@@ -1870,9 +1915,20 @@ class AuthService:
             message = self._chat_message_in_thread(db, thread.id, message_id)
             if message.sender_id != me["id"]:
                 raise AuthError("Можно удалять только свои сообщения", 403, "not_owner")
-            message.deleted_at = utcnow()
-            message.body = ""
-            message.reactions = {}
+            if str(mode or "both").lower() in {"me", "self", "local"}:
+                hidden = list(message.hidden_for) if isinstance(message.hidden_for, list) else []
+                if isinstance(message.hidden_for, str):
+                    try:
+                        hidden = json.loads(message.hidden_for)
+                    except (TypeError, ValueError):
+                        hidden = []
+                if me["id"] not in hidden:
+                    hidden.append(me["id"])
+                message.hidden_for = hidden
+            else:
+                message.deleted_at = utcnow()
+                message.body = ""
+                message.reactions = {}
             db.flush()
             reply = db.get(ChatMessage, message.reply_to_id) if message.reply_to_id else None
             return {"ok": True, "message": self._chat_message_public(message, me["id"], reply)}
@@ -1934,7 +1990,7 @@ class AuthService:
         now_ts = utcnow()
         calendar = now_ts.isocalendar()
         pair = SHOP_DROPS[calendar[1] % len(SHOP_DROPS)]
-        days_left = 7 - calendar[2]
+        days_left = 8 - calendar[2]
         end = (now_ts + timedelta(days=days_left)).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
@@ -2134,6 +2190,11 @@ class AuthService:
 
     def shop_gift(self, token: str, username: str, cosmetic_id: str, note: str,
                   ip: str, qty=1) -> dict:
+        with self._shop_lock:
+            return self._shop_gift_impl(token, username, cosmetic_id, note, ip, qty)
+
+    def _shop_gift_impl(self, token: str, username: str, cosmetic_id: str, note: str,
+                        ip: str, qty=1) -> dict:
         me = self._shop_require(token)
         item = GIFT_BY_ID.get(str(cosmetic_id or ""))
         if not item:
@@ -2229,6 +2290,10 @@ class AuthService:
             return snapshot
 
     def shop_gift_self(self, token: str, cosmetic_id: str, ip: str, qty=1) -> dict:
+        with self._shop_lock:
+            return self._shop_gift_self_impl(token, cosmetic_id, ip, qty)
+
+    def _shop_gift_self_impl(self, token: str, cosmetic_id: str, ip: str, qty=1) -> dict:
         me = self._shop_require(token)
         item = GIFT_BY_ID.get(str(cosmetic_id or ""))
         if not item:
