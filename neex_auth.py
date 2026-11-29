@@ -572,6 +572,7 @@ class AuthService:
                         "reactions": "JSON" if is_pg else "TEXT",
                         "edited_at": "TIMESTAMP",
                         "deleted_at": "TIMESTAMP",
+                        "read_at": "TIMESTAMP",
                         "hidden_for": "JSON" if is_pg else "TEXT",
                     }
                     for name, ddl in additions.items():
@@ -1932,6 +1933,26 @@ class AuthService:
             db.flush()
             reply = db.get(ChatMessage, message.reply_to_id) if message.reply_to_id else None
             return {"ok": True, "message": self._chat_message_public(message, me["id"], reply)}
+
+    def playlist_remove(self, token: str, track_id: str, ip: str) -> dict:
+        user = self.current_user(token)
+        if not user:
+            raise AuthError("Войди в аккаунт, чтобы менять плейлист", 401, "auth_required")
+        track_id = (track_id or "").strip()[:64]
+        if not track_id:
+            raise AuthError("Не указан трек", 400, "track_required")
+        with self.db() as db:
+            row = db.get(UserTrack, (user["id"], track_id))
+            if row:
+                db.delete(row)
+                self._audit(db, user["id"], "playlist_remove", ip, "", {"track": track_id})
+                db.flush()
+            ids = db.scalars(
+                select(UserTrack.track_id)
+                .where(UserTrack.user_id == user["id"])
+                .order_by(UserTrack.position, UserTrack.added_at)
+            ).all()
+        return {"ok": True, "saved": False, "track_ids": list(ids)}
 
     def chat_clear(self, token: str, username: str) -> dict:
         me = self._chat_require(token)

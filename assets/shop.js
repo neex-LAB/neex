@@ -514,7 +514,7 @@
   function changeGiftQty(delta) {
     const item = giftById(state.giftId);
     if (!item) return;
-    const maxQty = Math.max(0, Number(item.remaining) || 0);
+    const maxQty = Math.min(25, Math.max(0, Number(item.remaining) || 0));
     if (!maxQty) return;
     const username = $("#shopGiftUsername")?.value || "";
     const note = $("#shopGiftNote")?.value || "";
@@ -532,7 +532,7 @@
       return;
     }
     const coins = Number(data.coins) || 0;
-    const maxQty = Math.max(0, Number(item.remaining) || 0);
+    const maxQty = Math.min(25, Math.max(0, Number(item.remaining) || 0));
     const soldOut = maxQty <= 0;
     state.giftQty = soldOut ? 0 : Math.min(maxQty, Math.max(1, state.giftQty || 1));
     const total = item.price * state.giftQty;

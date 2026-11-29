@@ -1233,7 +1233,7 @@
     const items = Array.isArray(state.shop?.gift_items) ? state.shop.gift_items : [];
     const item = items.find((entry) => entry.id === state.giftDetailId);
     if (!item) return;
-    const maxQty = Math.max(0, Number(item.remaining) || 0);
+    const maxQty = Math.min(25, Math.max(0, Number(item.remaining) || 0));
     if (!maxQty) return;
     const target = $("#chatGiftTarget")?.value || "";
     const note = $("#chatGiftNote")?.value || "";
@@ -1251,7 +1251,7 @@
       return;
     }
     const coins = Number(data?.coins) || 0;
-    const maxQty = Math.max(0, Number(item.remaining) || 0);
+    const maxQty = Math.min(25, Math.max(0, Number(item.remaining) || 0));
     const soldOut = maxQty <= 0;
     state.giftQty = soldOut ? 0 : Math.min(maxQty, Math.max(1, state.giftQty || 1));
     const total = item.price * state.giftQty;
@@ -1780,7 +1780,9 @@
     try {
       await loadMe();
     } catch (error) {
-      state.user = null;
+      if (error && (error.status === 401 || error.code === "auth_required")) {
+        state.user = null;
+      }
     }
     applyMe();
     renderList();

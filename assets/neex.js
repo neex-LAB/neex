@@ -38,6 +38,19 @@
     lyricsOpen: false,
     lyricsFrame: 0,
     lyricsLoading: false,
+    lyricsWordIndex: -1,
+    lyricsReq: 0,
+    lyricsAbort: null,
+    lyricsPrefs: null,
+    lyricsSettingsOpen: false,
+    lyricsCacheBusy: false,
+    importedPlaylists: [],
+    importedDetail: null,
+    activeImportedId: null,
+    importedPendingLinks: {},
+    playlistTracks: new Map(),
+    playlistQueue: null,
+    legacyCandidates: [],
   };
 
   /* ---------------------------------------------------------------- utils */
@@ -103,6 +116,12 @@
     return match ? decodeURIComponent(match[1]) : "";
   }
 
+  const LYRICS_PREFS_KEY = "neex.lyrics.prefs.v1";
+  const LYRICS_DEFAULTS = Object.freeze({
+    size: 26, leading: 1.3, alpha: 94, align: "left",
+    sync: true, hideTranslation: false,
+  });
+
   async function api(path, options = {}) {
     const opts = { cache: "no-store", credentials: "same-origin", ...options };
     if (opts.json !== undefined) {
@@ -135,9 +154,13 @@
       data = null;
     }
     if (!response.ok) {
-      throw new Error((data && data.error) || (response.status >= 500
+      const failure = new Error((data && data.error) || (response.status >= 500
         ? "Neex сейчас перезагружается. Повтори через 10–20 секунд."
         : `Ошибка ${response.status}`));
+      failure.status = response.status;
+      failure.code = (data && data.code) || "";
+      failure.retryAfter = Number(data && data.retry_after) || 0;
+      throw failure;
     }
     return data;
   }
@@ -196,7 +219,13 @@
   /* ---------------------------------------------------------- библиотека */
 
   function trackById(id) {
-    return state.tracks.find((track) => track.id === id) || null;
+    return state.tracks.find((track) => track.id === id)
+      || state.playlistTracks.get(id)
+      || null;
+  }
+
+  function queueTracks() {
+    return state.playlistQueue && state.playlistQueue.length ? state.playlistQueue : state.tracks;
   }
 
   function filteredTracks() {
@@ -271,8 +300,8 @@
   }
 
   function syncCurrentRow() {
-    $$(".track-row").forEach((row) => {
-      const current = row.dataset.id === state.currentId;
+    $$(".track-row, [data-imported-track]").forEach((row) => {
+      const current = (row.dataset.id || row.dataset.importedTrack) === state.currentId;
       row.classList.toggle("is-current", current);
       row.classList.toggle("is-playing", current && state.playing);
     });
@@ -361,9 +390,14 @@
     if (!track) return;
     $("#npTitle").textContent = track.title || "Без названия";
     $("#npArtist").textContent = track.artist || "Без исполнителя";
-    $("#npSource").textContent = track.source_label || "Neex";
+    const sourceText = track.source_label === "Плейлист" && track.album
+      ? `Плейлист «${track.album}»`
+      : (track.source_label || "Neex");
+    $("#npSource").textContent = sourceText;
+    $("#npSource").classList.toggle("is-context", sourceText !== "Neex");
     $("#npCover").innerHTML = coverMarkup(track, false);
     wireCoverFallbacks($("#npCover"));
+    renderLyricsCover(track);
     updateMediaSession(track);
   }
 
@@ -372,13 +406,23 @@
     if (!track) return null;
     const changed = state.currentId !== id;
     state.currentId = id;
+    state.playlistQueue = track.audioUrl && state.playlistTracks.size
+      ? [...state.playlistTracks.values()]
+      : null;
     try {
       localStorage.setItem("neex.lastTrack", id);
     } catch (error) { /* приватный режим */ }
     showPlayer();
     if (changed && state.lyricsOpen) loadLyrics(id);
+    if (changed && !track.size && track.source_url && !String(id).startsWith("imp_") && !track.audioUrl) {
+      toast("Скачиваем трек для прослушивания…");
+      startDownload({ url: track.source_url, title: track.title, artist: track.artist }).then((job) => {
+        if (job) state.pendingPlayJob = job.id;
+      });
+      return track;
+    }
     if (changed) {
-      audio.src = `/api/audio/${encodeURIComponent(id)}`;
+      audio.src = track.audioUrl || `/api/audio/${encodeURIComponent(id)}`;
       audio.load();
       audio.currentTime = 0;
       paintRange($("#seek"), 0, 1000);
@@ -398,7 +442,8 @@
 
   function togglePlay() {
     if (!state.currentId) {
-      if (state.tracks.length) selectTrack(state.tracks[0].id, true);
+      const first = queueTracks()[0];
+      if (first) selectTrack(first.id, true);
       else toast("Сначала добавь трек в плейлист");
       return;
     }
@@ -421,37 +466,39 @@
   }
 
   function nextTrack(auto = false) {
-    if (!state.tracks.length) return;
-    if (state.tracks.length === 1) {
+    const queue = queueTracks();
+    if (!queue.length) return;
+    if (queue.length === 1) {
       audio.currentTime = 0;
       audio.pause();
       return;
     }
     let next = null;
     if (state.shuffle) {
-      const candidates = state.tracks.filter((track) => track.id !== state.currentId);
+      const candidates = queue.filter((track) => track.id !== state.currentId);
       if (candidates.length) next = candidates[Math.floor(Math.random() * candidates.length)];
     } else {
-      const index = state.tracks.findIndex((track) => track.id === state.currentId);
-      next = state.tracks[(index + 1 + state.tracks.length) % state.tracks.length];
+      const index = queue.findIndex((track) => track.id === state.currentId);
+      next = queue[(index + 1 + queue.length) % queue.length];
     }
     if (next) selectTrack(next.id, true);
     else if (auto) audio.pause();
   }
 
   function prevTrack() {
-    if (!state.tracks.length) return;
+    const queue = queueTracks();
+    if (!queue.length) return;
     if (audio.currentTime > 3.2 && state.currentId) {
       audio.currentTime = 0;
       return;
     }
     let previous = null;
     if (state.shuffle) {
-      const candidates = state.tracks.filter((track) => track.id !== state.currentId);
+      const candidates = queue.filter((track) => track.id !== state.currentId);
       if (candidates.length) previous = candidates[Math.floor(Math.random() * candidates.length)];
     } else {
-      const index = state.tracks.findIndex((track) => track.id === state.currentId);
-      previous = state.tracks[(index - 1 + state.tracks.length) % state.tracks.length];
+      const index = queue.findIndex((track) => track.id === state.currentId);
+      previous = queue[(index - 1 + queue.length) % queue.length];
     }
     if (previous) selectTrack(previous.id, true);
   }
@@ -475,7 +522,9 @@
     $("#npTitle").textContent = "Ничего не играет";
     $("#npArtist").textContent = "Выбери трек из плейлиста";
     $("#npCover").innerHTML = "";
+    renderLyricsCover(null);
     $("#npSource").textContent = "Neex";
+    $("#npSource").classList.remove("is-context");
     $("#seek").value = "0";
     paintRange($("#seek"), 0, 1000);
     $("#curTime").textContent = "0:00";
@@ -517,8 +566,239 @@
     } catch (error) { /* ignore */ }
   }
 
+  function clampNumber(value, min, max, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
+  }
+
+  function readLyricsPrefs() {
+    let saved = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(LYRICS_PREFS_KEY) || "{}") || {};
+    } catch (error) { saved = {}; }
+    if (!saved || typeof saved !== "object") saved = {};
+    return {
+      size: Math.round(clampNumber(saved.size, 16, 40, LYRICS_DEFAULTS.size)),
+      leading: clampNumber(saved.leading, 1.1, 2, LYRICS_DEFAULTS.leading),
+      alpha: Math.round(clampNumber(saved.alpha, 30, 100, LYRICS_DEFAULTS.alpha) / 2) * 2,
+      align: ["left", "center", "right"].includes(saved.align) ? saved.align : LYRICS_DEFAULTS.align,
+      sync: saved.sync !== false,
+      hideTranslation: saved.hideTranslation === true,
+    };
+  }
+
+  function saveLyricsPrefs() {
+    try {
+      localStorage.setItem(LYRICS_PREFS_KEY, JSON.stringify(state.lyricsPrefs));
+    } catch (error) { /* приватный режим */ }
+  }
+
+  function paintRangeLight(input, value, min, max) {
+    if (!input) return;
+    const percent = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
+    input.style.setProperty("--track", `linear-gradient(to right, #fff 0 ${percent}%, #3a3a3a ${percent}% 100%)`);
+  }
+
+  function reanchorLyrics(mutate) {
+    const box = $("#lyricsLines");
+    if (!box || !state.lyricsOpen) {
+      mutate();
+      return;
+    }
+    const nodes = $$(".lyric-line", box);
+    const active = nodes[state.lyricsActive] || nodes[0];
+    const before = active ? active.getBoundingClientRect().top - box.getBoundingClientRect().top : 0;
+    mutate();
+    if (!active) return;
+    const after = active.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    const shift = after - before;
+    if (!shift) return;
+    const previous = box.style.scrollBehavior;
+    box.style.scrollBehavior = "auto";
+    box.scrollTop += shift;
+    window.requestAnimationFrame(() => { box.style.scrollBehavior = previous; });
+  }
+
+  function applyLyricsPrefs() {
+    const prefs = state.lyricsPrefs;
+    const panel = $("#lyricsPanel");
+    if (!prefs || !panel) return;
+    reanchorLyrics(() => {
+      panel.style.setProperty("--lyr-size", prefs.size + "px");
+      panel.style.setProperty("--lyr-leading", String(prefs.leading));
+      panel.style.setProperty("--lyr-alpha", (prefs.alpha / 100).toFixed(2));
+      panel.style.setProperty("--lyr-align", prefs.align);
+      panel.classList.toggle("is-hide-translation", prefs.hideTranslation);
+      panel.dataset.sync = prefs.sync ? "on" : "off";
+    });
+    const size = $("#lyrFontSize"), leading = $("#lyrLeading"), alpha = $("#lyrAlpha");
+    if (size) { size.value = String(prefs.size); paintRangeLight(size, prefs.size, 16, 40); }
+    if (leading) { leading.value = String(prefs.leading); paintRangeLight(leading, prefs.leading, 1.1, 2); }
+    if (alpha) { alpha.value = String(prefs.alpha); paintRangeLight(alpha, prefs.alpha, 30, 100); }
+    const outSize = $("#lyrFontSizeOut"), outLeading = $("#lyrLeadingOut"), outAlpha = $("#lyrAlphaOut");
+    if (outSize) outSize.textContent = prefs.size + " px";
+    if (outLeading) outLeading.textContent = prefs.leading.toFixed(2);
+    if (outAlpha) outAlpha.textContent = prefs.alpha + "%";
+    $$("[data-align]").forEach((button) => {
+      button.setAttribute("aria-pressed", button.dataset.align === prefs.align ? "true" : "false");
+    });
+    const sync = $("#lyrSync"), translation = $("#lyrHideTranslation");
+    if (sync) sync.checked = prefs.sync;
+    if (translation) translation.checked = prefs.hideTranslation;
+  }
+
+  function syncScrollLock() {
+    const modalOpen = $$(".modal").some((modal) => !modal.hidden);
+    document.body.classList.toggle("is-modal", Boolean(state.lyricsOpen || modalOpen));
+  }
+
+  function setLyricsSettingsOpen(open) {
+    const box = $("#lyricsSettings"), button = $("#lyricsSettingsBtn");
+    if (!box || !button) return;
+    box.hidden = !open;
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+    state.lyricsSettingsOpen = open;
+    syncScrollLock();
+    if (open) {
+      const focusable = box.querySelector("input, button");
+      if (focusable) focusable.focus();
+    }
+  }
+
+  function renderLyricsCover(track) {
+    const host = $("#lyricsCover");
+    if (!host) return;
+    host.innerHTML = track ? coverMarkup(track, false) : "";
+    wireCoverFallbacks(host);
+  }
+
+  function updateTranslationHint() {
+    const hint = $("#lyrTranslationHint");
+    if (!hint) return;
+    const lines = state.lyrics && Array.isArray(state.lyrics.lines) ? state.lyrics.lines : [];
+    const hasTranslation = lines.some((line) => line.translation || line.tr);
+    hint.hidden = !lines.length || hasTranslation;
+  }
+
+  function clearLyricsHighlight() {
+    $$(".lyric-line", $("#lyricsLines")).forEach((node) => node.classList.remove("is-past", "is-active"));
+    $$(".lyric-word", $("#lyricsLines")).forEach((word) => word.classList.remove("is-sung", "is-current"));
+    state.lyricsActive = -1;
+    state.lyricsWordIndex = -1;
+  }
+
+  function startLyricsLoop() {
+    if (state.lyricsFrame) cancelAnimationFrame(state.lyricsFrame);
+    state.lyricsFrame = 0;
+    if (!state.lyricsOpen) return;
+    state.lyricsFrame = requestAnimationFrame(lyricsLoop);
+  }
+
+  function clearLyricsCache() {
+    if (!state.currentId || state.lyricsCacheBusy) return;
+    openConfirm({
+      title: "Очистить кэш текста?",
+      text: "Сохранённый текст будет удалён с сервера и загружен заново.",
+      okLabel: "Очистить",
+      onOk: performClearLyricsCache,
+    });
+  }
+
+  async function performClearLyricsCache() {
+    if (!state.currentId || state.lyricsCacheBusy) return;
+    const button = $("#lyrClearCache");
+    state.lyricsCacheBusy = true;
+    if (button) button.disabled = true;
+    const payload = { id: state.currentId };
+    if (String(state.currentId).startsWith("imp_") && state.activeImportedId) {
+      payload.playlistId = state.activeImportedId;
+    }
+    const send = () => api("/api/lyrics/cache/clear", { json: payload });
+    try {
+      let data;
+      try {
+        data = await send();
+      } catch (error) {
+        if (!error || error.code !== "csrf_failed") throw error;
+        await api("/api/auth/me");
+        data = await send();
+      }
+      state.lyricsReq += 1;
+      state.lyrics = null;
+      clearLyricsHighlight();
+      toast(data && data.removed ? "Кэш текста удалён" : "Кэш текста уже пуст");
+      await loadLyrics(state.currentId, { refresh: true });
+    } catch (error) {
+      toast(error.message || "Не удалось очистить кэш текста", true);
+    } finally {
+      state.lyricsCacheBusy = false;
+      if (button) button.disabled = false;
+    }
+  }
+
+  function wireLyricsSettings() {
+    state.lyricsPrefs = readLyricsPrefs();
+    applyLyricsPrefs();
+    const bind = (selector, handler) => {
+      const element = $(selector);
+      if (element) element.addEventListener("input", handler);
+    };
+    bind("#lyrFontSize", (event) => {
+      state.lyricsPrefs.size = Math.round(clampNumber(event.target.value, 16, 40, 26));
+      applyLyricsPrefs();
+      saveLyricsPrefs();
+    });
+    bind("#lyrLeading", (event) => {
+      state.lyricsPrefs.leading = clampNumber(event.target.value, 1.1, 2, 1.3);
+      applyLyricsPrefs();
+      saveLyricsPrefs();
+    });
+    bind("#lyrAlpha", (event) => {
+      state.lyricsPrefs.alpha = Math.round(clampNumber(event.target.value, 30, 100, 94) / 2) * 2;
+      applyLyricsPrefs();
+      saveLyricsPrefs();
+    });
+    $$("[data-align]").forEach((button) => button.addEventListener("click", () => {
+      state.lyricsPrefs.align = button.dataset.align;
+      applyLyricsPrefs();
+      saveLyricsPrefs();
+    }));
+    const sync = $("#lyrSync");
+    if (sync) sync.addEventListener("change", (event) => {
+      state.lyricsPrefs.sync = event.target.checked;
+      applyLyricsPrefs();
+      saveLyricsPrefs();
+      if (!state.lyricsPrefs.sync) clearLyricsHighlight();
+      else if (state.lyricsOpen) {
+        state.lyricsActive = -1;
+        updateLyricsHighlight();
+      }
+    });
+    const translation = $("#lyrHideTranslation");
+    if (translation) translation.addEventListener("change", (event) => {
+      state.lyricsPrefs.hideTranslation = event.target.checked;
+      applyLyricsPrefs();
+      saveLyricsPrefs();
+    });
+    $("#lyricsSettingsBtn")?.addEventListener("click", () => {
+      setLyricsSettingsOpen($("#lyricsSettings").hidden);
+    });
+    $("#lyrSettingsClose")?.addEventListener("click", () => setLyricsSettingsOpen(false));
+    $("#lyrReset")?.addEventListener("click", () => {
+      state.lyricsPrefs = { ...LYRICS_DEFAULTS };
+      applyLyricsPrefs();
+      saveLyricsPrefs();
+      if (!state.lyricsPrefs.sync) clearLyricsHighlight();
+      toast("Настройки текста сброшены");
+    });
+    $("#lyrClearCache")?.addEventListener("click", clearLyricsCache);
+    $("#lyricsPrev")?.addEventListener("click", () => prevTrack());
+    $("#lyricsNext")?.addEventListener("click", () => nextTrack(false));
+    $("#lyricsPlay")?.addEventListener("click", () => togglePlay());
+  }
+
   function updateLyricsHighlight() {
-    if (!state.lyricsOpen || !state.lyrics) return;
+    if (!state.lyricsOpen || !state.lyrics || !state.lyricsPrefs || !state.lyricsPrefs.sync) return;
     const lines = Array.isArray(state.lyrics.lines) ? state.lyrics.lines : [];
     if (!lines.length) return;
     const current = Number(audio.currentTime) || 0;
@@ -539,7 +819,10 @@
       const active = nodes[index];
       const box = $("#lyricsLines");
       if (active && box) {
-        box.scrollTo({ top: Math.max(0, active.offsetTop - box.clientHeight / 2 + active.clientHeight / 2), behavior: "smooth" });
+        const boxTop = box.getBoundingClientRect().top;
+        const target = Math.max(0, box.scrollTop + active.getBoundingClientRect().top - boxTop - box.clientHeight / 2 + active.clientHeight / 2);
+        if (typeof box.scrollTo === "function") box.scrollTo({ top: target, behavior: "smooth" });
+        else box.scrollTop = target;
       }
     }
     const activeNode = nodes[index];
@@ -560,55 +843,88 @@
   }
 
   function lyricsLoop() {
-    if (!state.lyricsOpen) return;
+    if (!state.lyricsOpen || document.hidden) {
+      state.lyricsFrame = 0;
+      return;
+    }
     updateLyricsHighlight();
     state.lyricsFrame = requestAnimationFrame(lyricsLoop);
   }
 
   function closeLyrics() {
     state.lyricsOpen = false;
+    state.lyricsReq += 1;
+    if (state.lyricsAbort) {
+      try { state.lyricsAbort.abort(); } catch (error) { /* ignore */ }
+      state.lyricsAbort = null;
+    }
+    setLyricsSettingsOpen(false);
+    if (state.lyricsFrame) cancelAnimationFrame(state.lyricsFrame);
+    state.lyricsFrame = 0;
     $("#lyricsOverlay").hidden = true;
     $("#lyricsBtn").setAttribute("aria-pressed", "false");
-    cancelAnimationFrame(state.lyricsFrame);
-    state.lyricsFrame = 0;
-    state.lyricsActive = -1;
-  }
-
-  async function loadLyrics(trackId) {
-    if (!trackId) return;
-    const track = trackById(trackId);
-    $("#lyricsTitle").textContent = track ? (track.title || "Трек") : "Трек";
-    $("#lyricsArtist").textContent = track ? (track.artist || "") : "";
-    $("#lyricsLines").innerHTML = '<p class="lyrics-empty">Загружаем текст…</p>';
     state.lyrics = null;
     state.lyricsActive = -1;
+    state.lyricsWordIndex = -1;
+    syncScrollLock();
+  }
+
+  async function loadLyrics(trackId, options = {}) {
+    if (!trackId) return;
+    const requestId = ++state.lyricsReq;
+    if (state.lyricsAbort) {
+      try { state.lyricsAbort.abort(); } catch (error) { /* ignore */ }
+    }
+    const controller = new AbortController();
+    state.lyricsAbort = controller;
+    const track = trackById(trackId);
+    const host = $("#lyricsLines");
+    $("#lyricsTitle").textContent = track ? (track.title || "Трек") : "Трек";
+    $("#lyricsArtist").textContent = track ? (track.artist || "") : "";
+    renderLyricsCover(track);
+    host.innerHTML = '<p class="lyrics-empty is-loading">Загружаем текст…</p>';
+    state.lyrics = null;
+    state.lyricsActive = -1;
+    state.lyricsWordIndex = -1;
     state.lyricsLoading = true;
+    updateTranslationHint();
     try {
-      const data = await api("/api/lyrics/" + encodeURIComponent(trackId));
+      const url = "/api/lyrics/" + encodeURIComponent(trackId) + (options.refresh ? "?refresh=1" : "");
+      const data = await api(url, { signal: controller.signal });
+      if (requestId !== state.lyricsReq || state.currentId !== trackId || !state.lyricsOpen) return;
       state.lyrics = data;
       const lines = Array.isArray(data.lines) ? data.lines : [];
       if (!lines.length) {
         const plain = data.plain || data.note || "Текст для этой песни не найден.";
-        $("#lyricsLines").innerHTML = `<p class="lyrics-empty">${esc(plain).replace(/\n/g, "<br>")}</p>`;
+        host.innerHTML = `<p class="lyrics-empty">${esc(plain).replace(/\n/g, "<br>")}</p>`;
+        updateTranslationHint();
         return;
       }
-      $("#lyricsLines").innerHTML = lines.map((line, i) => {
+      host.innerHTML = lines.map((line, i) => {
         const words = Array.isArray(line.words) ? line.words : [];
         const content = words.length
           ? words.map((word) => `<span class="lyric-word" data-time="${Number(word.time) || 0}">${esc(word.text)}</span>`).join("")
           : esc(line.text);
-        return `<p class="lyric-line" data-index="${i}">${content}</p>`;
+        const translated = line.translation || line.tr || "";
+        const translation = translated ? `<span class="lyric-tr">${esc(translated)}</span>` : "";
+        return `<p class="lyric-line" data-index="${i}">${content}${translation}</p>`;
       }).join("");
+      updateTranslationHint();
       state.lyricsWordIndex = -1;
       updateLyricsHighlight();
     } catch (error) {
-      $("#lyricsLines").innerHTML = `<p class="lyrics-empty">${esc(error.message || "Не удалось загрузить текст")}</p>`;
+      if (requestId !== state.lyricsReq) return;
+      const message = controller.signal.aborted
+        ? "Загрузка текста прервана. Открой окно «Текст» ещё раз."
+        : (error.message || "Не удалось загрузить текст");
+      host.innerHTML = `<p class="lyrics-empty is-error">${esc(message)}</p>`;
     } finally {
-      state.lyricsLoading = false;
+      if (requestId === state.lyricsReq) state.lyricsLoading = false;
     }
   }
 
   function wirePlayer() {
+    wireLyricsSettings();
     $("#playBtn").addEventListener("click", togglePlay);
     $("#prevBtn").addEventListener("click", prevTrack);
     $("#nextBtn").addEventListener("click", () => nextTrack(false));
@@ -622,8 +938,10 @@
       state.lyricsOpen = true;
       $("#lyricsOverlay").hidden = false;
       $("#lyricsBtn").setAttribute("aria-pressed", "true");
+      setLyricsSettingsOpen(false);
+      syncScrollLock();
       loadLyrics(state.currentId);
-      lyricsLoop();
+      startLyricsLoop();
     });
     $("#lyricsClose").addEventListener("click", closeLyrics);
     $("#lyricsBackdrop").addEventListener("click", closeLyrics);
@@ -643,6 +961,10 @@
       const value = duration > 0 ? Math.round((current / duration) * 1000) : 0;
       $("#seek").value = String(value);
       paintRange($("#seek"), value, 1000);
+      const lyricsProgress = $("#lyricsProgress");
+      if (lyricsProgress) {
+        lyricsProgress.style.setProperty("--p", (duration > 0 ? (current / duration) * 100 : 0) + "%");
+      }
       updateWaveProgress(current, duration);
       updateLyricsHighlight();
       if ("mediaSession" in navigator && duration > 0) {
@@ -735,8 +1057,7 @@
   /* ---------------------------------------------------------- модальные */
 
   function syncModalBody() {
-    const anyOpen = $$(".modal").some((modal) => !modal.hidden);
-    document.body.classList.toggle("is-modal", anyOpen);
+    syncScrollLock();
   }
 
   function openModal(id) {
@@ -744,7 +1065,7 @@
     if (!modal) return;
     delete modal.dataset.closing;
     modal.hidden = false;
-    document.body.classList.add("is-modal");
+    syncScrollLock();
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => modal.classList.add("is-open"));
     });
@@ -880,6 +1201,220 @@
       button.disabled = false;
       if (label) label.textContent = autoplay ? "Слушать" : "Скачать";
     }
+  }
+
+  function openImportedModal() {
+    openModal("importedPlaylistsModal");
+  }
+
+  async function loadImportedPlaylists() {
+    const data = await api("/api/playlist/imported");
+    state.importedPlaylists = Array.isArray(data.playlists) ? data.playlists : [];
+    state.legacyCandidates = Array.isArray(data.legacyCandidates) ? data.legacyCandidates : [];
+    renderImportedPlaylists();
+    if (data.cleanup && data.cleanup.migratedCount) {
+      try {
+        await loadLibrary();
+        await refreshPlaylistFromServer();
+        toast(data.cleanup.message || "Старые импорты перенесены в коллекцию");
+      } catch (error) { /* не ломаем открытие коллекции */ }
+    }
+    return data;
+  }
+
+  function renderImportedPlaylists() {
+    const count = $("#importedPlaylistsCount");
+    if (count) count.textContent = String(state.importedPlaylists.length);
+    const list = $("#importedPlaylistList");
+    const migrate = $("#importedMigrate");
+    if (!list) return;
+    if (migrate) {
+      migrate.hidden = !state.legacyCandidates.length;
+      const text = $("#importedMigrateText");
+      if (text) text.textContent = `Найдено старых импортированных треков: ${state.legacyCandidates.length}`;
+    }
+    if (!state.importedPlaylists.length) {
+      list.innerHTML = '<p class="imported-empty">Скачанных плейлистов пока нет. Нажми «Скачать из интернета».</p>';
+      return;
+    }
+    list.innerHTML = state.importedPlaylists.map((pl) => `
+      <button class="imported-item${pl.id === state.activeImportedId ? " is-active" : ""}" type="button" data-imported-id="${esc(pl.id)}">
+        <strong>${esc(pl.title)}</strong>
+        <small>${esc(String(pl.source || "").toUpperCase())} · ${pl.trackCount} треков${pl.legacy ? " · старый" : ""}</small>
+      </button>`).join("");
+  }
+
+  async function openImportedPlaylist(id) {
+    const data = await api("/api/playlist/imported/" + encodeURIComponent(id));
+    if (!data.playlist) return;
+    state.activeImportedId = id;
+    state.importedDetail = data.playlist;
+    state.playlistTracks = new Map();
+    for (const track of data.playlist.tracks || []) {
+      if (!track.audioUrl) continue;
+      state.playlistTracks.set(track.id, {
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        album: data.playlist.title,
+        duration: track.duration,
+        source: "playlist",
+        source_label: "Плейлист",
+        size: track.audioSize || 0,
+        audioUrl: track.audioUrl,
+        coverUrl: track.thumbnail ? "/api/thumb?u=" + encodeURIComponent(track.thumbnail) : "",
+      });
+    }
+    renderImportedPlaylists();
+    renderImportedDetail();
+  }
+
+  function importedTrackMarkup(track, index) {
+    const ready = Boolean(track.audioReady || track.audioUrl);
+    const label = !track.sourceUrl && !ready
+      ? `<small>Ссылка утеряна — импортируй плейлист заново</small>`
+      : `<button class="btn" type="button" data-imported-play="${index}">${ready ? "Слушать" : "Скачать и слушать"}</button>`;
+    const current = state.currentId === track.id;
+    return `<div class="imported-track${current ? " is-current" : ""}${state.playing && current ? " is-playing" : ""}${ready ? " is-downloaded" : ""}"
+        data-imported-track="${esc(track.id)}" data-state="${ready ? "ready" : "remote"}">
+      ${remoteCoverMarkup(track.thumbnail, track.title, index)}
+      <div class="imported-track-copy">
+        <strong>${esc(track.title)}</strong>
+        <small>${esc(track.artist || "Неизвестный исполнитель")} · ${formatTime(track.duration || 0)}</small>
+      </div>
+      <div class="imported-actions">${label}</div>
+    </div>`;
+  }
+
+  function renderImportedDetail() {
+    const host = $("#importedPlaylistDetail");
+    if (!host) return;
+    const pl = state.importedDetail;
+    if (!pl) {
+      host.innerHTML = '<div class="imported-empty">Выбери плейлист слева.</div>';
+      return;
+    }
+    host.innerHTML = `<div class="imported-detail-head">
+        <div><strong>${esc(pl.title)}</strong><small>${pl.trackCount} треков · скачано ${pl.downloadedCount || 0}</small></div>
+        <div class="imported-actions">
+          <button class="btn" type="button" data-imported-reimport>Обновить</button>
+          <button class="btn" type="button" data-imported-delete>Удалить</button>
+        </div>
+      </div>
+      <div class="imported-tracks">${(pl.tracks || []).map(importedTrackMarkup).join("")}</div>`;
+    wireCoverFallbacks(host);
+  }
+
+  async function startPlaylistTrack(button, autoplay = true) {
+    const pl = state.importedDetail;
+    const track = pl && pl.tracks[Number(button.dataset.importedPlay)];
+    if (!track) return;
+    if (track.audioUrl) {
+      const virtual = state.playlistTracks.get(track.id);
+      if (virtual && autoplay) selectTrack(virtual.id, true);
+      return;
+    }
+    if (!track.sourceUrl) return;
+    button.disabled = true;
+    try {
+      const data = await api("/api/playlist/imported/play", {
+        json: { playlistId: pl.id, trackId: track.id },
+      });
+      const job = data && data.job;
+      if (!job) throw new Error("Не удалось начать загрузку трека");
+      registerJob(job);
+      $("#jobsDock").hidden = false;
+      schedulePoll(700);
+      state.pendingPlayJob = job.id;
+      state.importedPendingLinks[job.id] = {
+        playlistId: pl.id, trackId: track.id, scope: "playlist", autoplay,
+      };
+      button.dataset.job = job.id;
+      syncDownloadButtons();
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message || "Не удалось скачать трек", true);
+    }
+  }
+
+  async function migrateLegacyImports() {
+    try {
+      const data = await api("/api/playlist/imported/migrate", { method: "POST" });
+      toast(data.message || "Старые импорты перенесены");
+      await loadLibrary();
+      await refreshPlaylistFromServer();
+      await loadImportedPlaylists();
+      if (data.playlist && data.playlist.id) await openImportedPlaylist(data.playlist.id);
+    } catch (error) {
+      toast(error.message || "Не удалось перенести импорты", true);
+    }
+  }
+
+  async function deleteImportedPlaylist(id) {
+    try {
+      const data = await api("/api/playlist/imported/delete", { method: "POST", json: { id } });
+      toast(data.ok ? "Плейлист удалён" : "Не удалось удалить плейлист", !data.ok);
+      state.activeImportedId = null;
+      state.importedDetail = null;
+      await loadImportedPlaylists();
+      renderImportedDetail();
+    } catch (error) {
+      toast(error.message || "Не удалось удалить плейлист", true);
+    }
+  }
+
+  async function reimportImportedPlaylist(id) {
+    try {
+      const data = await api("/api/playlist/imported/reimport", { method: "POST", json: { id } });
+      toast(data.message || "Плейлист обновлён");
+      await loadImportedPlaylists();
+      if (data.playlist && data.playlist.id) await openImportedPlaylist(data.playlist.id);
+    } catch (error) {
+      toast(error.message || "Не удалось обновить плейлист", true);
+    }
+  }
+
+  async function submitPlaylistImport(event) {
+    if (event) event.preventDefault();
+    const input = $("#playlistImportInput");
+    const hint = $("#playlistImportHint");
+    const button = $("#playlistImportBtn");
+    const url = String(input?.value || "").trim();
+    if (!/^https?:\/\//i.test(url)) {
+      if (hint) { hint.hidden = false; hint.textContent = "Вставь ссылку на публичный плейлист YouTube или SoundCloud."; }
+      return;
+    }
+    if (button) button.disabled = true;
+    if (hint) { hint.hidden = false; hint.textContent = "Импортируем плейлист…"; }
+    try {
+      const data = await api("/api/playlist/imported/import", { json: { url, limit: 50 } });
+      if (hint) {
+        hint.hidden = false;
+        hint.textContent = data.message || "Плейлист сохранён";
+      }
+      input.value = "";
+      await loadImportedPlaylists();
+      toast(data.message || "Плейлист сохранён");
+      if (data.playlist && data.playlist.id) {
+        closeModal("downloadModal");
+        openImportedModal();
+        await openImportedPlaylist(data.playlist.id);
+      }
+    } catch (error) {
+      const message = error.retryAfter
+        ? `${error.message || "Слишком много импортов"} Повтори через ${error.retryAfter} сек.`
+        : (error.message || "Не удалось импортировать плейлист");
+      if (hint) { hint.hidden = false; hint.textContent = message; }
+      toast(message, true);
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function refreshPlaylistFromServer() {
+    const data = await api("/api/playlist");
+    state.savedIds = new Set(Array.isArray(data.track_ids) ? data.track_ids : []);
+    syncTrackRows();
   }
 
   async function submitSearch(event) {
@@ -1079,21 +1614,29 @@
   }
 
   function syncDownloadButtons() {
-    $$("[data-search-download], [data-archive-index]").forEach((button) => {
+    $$("[data-search-download], [data-archive-index], [data-imported-play]").forEach((button) => {
       const jobId = button.dataset.job;
       if (!jobId) return;
       const job = state.jobs.get(jobId);
       if (!job) return;
+      const isImported = button.hasAttribute("data-imported-play");
       const isResult = button.classList.contains("result-btn");
       const label = button.querySelector("span");
       if (job.status === "done") {
-        button.disabled = true;
-        if (isResult && label) label.textContent = "Готово";
-        else button.innerHTML = `${icon("i-check")}Готово`;
+        if (isImported) {
+          button.disabled = false;
+          button.textContent = "Слушать";
+          delete button.dataset.job;
+        } else {
+          button.disabled = true;
+          if (isResult && label) label.textContent = "Готово";
+          else button.innerHTML = `${icon("i-check")}Готово`;
+        }
       } else if (job.status === "error") {
         button.disabled = false;
         delete button.dataset.job;
-        if (isResult && label) label.textContent = "Повторить";
+        if (isImported) button.textContent = "Повторить";
+        else if (isResult && label) label.textContent = "Повторить";
         else button.innerHTML = `${icon("i-download")}Повторить`;
       }
     });
@@ -1159,18 +1702,45 @@
     registerJob(job);
     if (job.local) return;
     if (job.status === "done" && before !== "done") {
-      toast(`«${job.title || (job.track && job.track.title) || "Трек"}» в плейлисте`);
+      const scope = job.scope || "library";
       const mustPlay = state.pendingPlayJob === job.id;
       if (mustPlay) state.pendingPlayJob = "";
       (async () => {
         const trackId = job.track && job.track.id;
+        if (scope === "playlist") {
+          delete state.importedPendingLinks[job.id];
+          toast(`«${job.title || "Трек"}» — в скачанном плейлисте`);
+          try {
+            await loadImportedPlaylists();
+            if (state.activeImportedId) await openImportedPlaylist(state.activeImportedId);
+          } catch (error) {
+            toast(error.message || "Не удалось обновить плейлист", true);
+          }
+          if (mustPlay && trackId) {
+            const virtual = state.playlistTracks.get(trackId);
+            if (virtual) selectTrack(virtual.id, true);
+          }
+          return;
+        }
+        toast(`«${job.title || (job.track && job.track.title) || "Трек"}» в плейлисте`);
         if (trackId) {
           try {
             const playlist = await api("/api/playlist");
             if (!(playlist.track_ids || []).includes(trackId)) {
               await api("/api/playlist/toggle", { json: { track_id: trackId } });
             }
-          } catch (error) { /* покажем трек из общей библиотеки */ }
+          } catch (error) {
+            if (error && error.code === "csrf_failed") {
+              try {
+                await api("/api/auth/me");
+                await api("/api/playlist/toggle", { json: { track_id: trackId } });
+              } catch (retryError) {
+                toast("Не удалось добавить трек в плейлист", true);
+              }
+            } else {
+              toast("Не удалось добавить трек в плейлист", true);
+            }
+          }
         }
         await loadLibrary();
         if (!mustPlay) return;
@@ -1204,6 +1774,8 @@
       const xhr = new XMLHttpRequest();
       xhr.open("POST", "/api/upload?name=" + encodeURIComponent(file.name), true);
       xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+      const csrf = csrfFromCookie();
+      if (csrf) xhr.setRequestHeader("X-CSRF-Token", csrf);
       xhr.upload.onprogress = (event) => {
         if (!event.lengthComputable) return;
         const job = state.jobs.get(jobId);
@@ -1569,6 +2141,42 @@
     $("#folderLink").addEventListener("click", revealFolder);
 
     $("#searchForm").addEventListener("submit", submitSearch);
+    $("#playlistImportForm")?.addEventListener("submit", submitPlaylistImport);
+    $("#importedPlaylistsBtn")?.addEventListener("click", () => {
+      openImportedModal();
+      loadImportedPlaylists().catch((error) => toast(error.message, true));
+    });
+    $("#importedMigrateBtn")?.addEventListener("click", migrateLegacyImports);
+    $("#importedPlaylistList")?.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-imported-id]");
+      if (button) openImportedPlaylist(button.dataset.importedId).catch((error) => toast(error.message, true));
+    });
+    $("#importedPlaylistDetail")?.addEventListener("click", (event) => {
+      if (event.target.closest("[data-imported-reimport]")) {
+        if (state.activeImportedId) reimportImportedPlaylist(state.activeImportedId);
+        return;
+      }
+      if (event.target.closest("[data-imported-delete]")) {
+        if (!state.activeImportedId) return;
+        openConfirm({
+          title: "Удалить плейлист?",
+          text: "Аудио плейлиста будет удалено. Треки общей библиотеки не затрагиваются.",
+          onOk: () => deleteImportedPlaylist(state.activeImportedId),
+        });
+        return;
+      }
+      const local = event.target.closest("[data-imported-local]");
+      if (local) {
+        const track = state.importedDetail?.tracks[Number(local.dataset.importedLocal)];
+        const virtual = track && state.playlistTracks.get(track.id);
+        if (virtual) selectTrack(virtual.id, true);
+        return;
+      }
+      const play = event.target.closest("[data-imported-play]");
+      if (play) { startPlaylistTrack(play, true); return; }
+      const download = event.target.closest("[data-imported-download]");
+      if (download) startPlaylistTrack(download, false);
+    });
     $$("[data-suggestion]").forEach((button) => {
       button.addEventListener("click", () => {
         $("#searchInput").value = button.dataset.suggestion || "";
@@ -1662,17 +2270,22 @@
 
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
+        if (closeTopModal()) return;
+        if (state.lyricsSettingsOpen) {
+          setLyricsSettingsOpen(false);
+          return;
+        }
         if (state.lyricsOpen) {
           closeLyrics();
           return;
         }
-        if (closeTopModal()) return;
         if (!$("#appMenu").hidden) {
           setMenuOpen(false);
           return;
         }
       }
       if (event.code !== "Space" || event.repeat) return;
+      if (state.lyricsOpen) return;
       const target = event.target;
       const tag = (target.tagName || "").toLowerCase();
       if (["input", "textarea", "select", "button", "a"].includes(tag)) return;

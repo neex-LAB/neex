@@ -323,3 +323,12 @@ body.auth-only-mine .track-row:not(.is-saved) { display: none; }
   .online-chip { padding: 0 7px; }
   .auth-links { flex-direction: column; align-items: flex-start; gap: 9px; }
 }
+
+
+/* Unified control language */
+.auth-submit, .auth-alt, .auth-google, .auth-tab.is-active {
+  border-radius: 10px;
+  font-size: 11.5px;
+  letter-spacing: .04em;
+  box-shadow: none;
+}

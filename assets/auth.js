@@ -780,7 +780,7 @@
     try {
       if (type === "login") {
         const data = await api("/api/auth/login", {
-          json: { email: values.email, password: values.password },
+          json: { email: String(values.email || "").trim().replace(/^@+/, ""), password: values.password },
         });
         applyAuth(data);
         closeAuth();

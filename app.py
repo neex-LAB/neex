@@ -1,13 +1,13 @@
 ﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Neex вЂ” Р»РёС‡РЅС‹Р№ Р»РѕРєР°Р»СЊРЅС‹Р№ РјСѓР·С‹РєР°Р»СЊРЅС‹Р№ РїР»РµРµСЂ.
+Neex — личный локальный музыкальный плеер.
 
-Р—Р°РїСѓСЃРє:  python app.py            (РѕС‚РєСЂРѕРµС‚ РѕРєРЅРѕ РїСЂРёР»РѕР¶РµРЅРёСЏ)
+Запуск:  python app.py            (откроет окно приложения)
          python app.py --no-browser --port 7817
 
-РџСЂРёР»РѕР¶РµРЅРёРµ СЂР°Р±РѕС‚Р°РµС‚ С‚РѕР»СЊРєРѕ РЅР° СЌС‚РѕРј РєРѕРјРїСЊСЋС‚РµСЂРµ (127.0.0.1) Рё РЅРµ РѕС‚РїСЂР°РІР»СЏРµС‚
-РЅР°СЂСѓР¶Сѓ РЅРёС‡РµРіРѕ, РєСЂРѕРјРµ Р·Р°РїСЂРѕСЃРѕРІ РЅР° РїРѕРёСЃРє Рё СЃРєР°С‡РёРІР°РЅРёРµ РІС‹Р±СЂР°РЅРЅС‹С… С‚СЂРµРєРѕРІ.
+Приложение работает только на этом компьютере (127.0.0.1) и не отправляет
+наружу ничего, кроме запросов на поиск и скачивание выбранных треков.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ if VENDOR_DIR.is_dir():
 
 try:
     import yt_dlp
-except Exception:  # pragma: no cover - Р·Р°РІРёСЃРёС‚ РѕС‚ РѕРєСЂСѓР¶РµРЅРёСЏ
+except Exception:  # pragma: no cover - зависит от окружения
     yt_dlp = None
 
 try:
@@ -64,9 +64,9 @@ try:
         cookie_value,
     )
     AUTH_IMPORT_ERROR = ""
-except Exception as exc:  # pragma: no cover - Р·Р°РІРёСЃРёС‚ РѕС‚ РѕРєСЂСѓР¶РµРЅРёСЏ
+except Exception as exc:  # pragma: no cover - зависит от окружения
     class AuthError(Exception):  # type: ignore[no-redef]
-        def __init__(self, message: str = "РћС€РёР±РєР° Р°РєРєР°СѓРЅС‚Р°", status: int = 400, code: str = "auth_error"):
+        def __init__(self, message: str = "Ошибка аккаунта", status: int = 400, code: str = "auth_error"):
             super().__init__(message)
             self.message = message
             self.status = status
@@ -99,6 +99,7 @@ MAX_PORT_TRIES = 12
 
 MEDIA_DIR = BASE_DIR / "music"
 COVERS_DIR = BASE_DIR / "covers"
+PLAYLIST_AUDIO_DIR = BASE_DIR / "playlist-audio"
 DATA_DIR = BASE_DIR / "data"
 TMP_DIR = DATA_DIR / "tmp"
 THUMB_DIR = DATA_DIR / "thumbs"
@@ -107,7 +108,7 @@ BROWSER_DIR = DATA_DIR / "browser-profile"
 LIBRARY_FILE = DATA_DIR / "library.json"
 LOG_FILE = DATA_DIR / "neex.log"
 
-for folder in (MEDIA_DIR, COVERS_DIR, DATA_DIR, TMP_DIR, THUMB_DIR, LYRICS_DIR):
+for folder in (MEDIA_DIR, COVERS_DIR, PLAYLIST_AUDIO_DIR, DATA_DIR, TMP_DIR, THUMB_DIR, LYRICS_DIR):
     folder.mkdir(parents=True, exist_ok=True)
 
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -173,7 +174,7 @@ _SEARCH_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 # --------------------------------------------------------------------------
-# Р›РѕРіРё Рё РјРµР»РєРёРµ РїРѕРјРѕС‰РЅРёРєРё
+# Логи и мелкие помощники
 # --------------------------------------------------------------------------
 
 def log(message: str) -> None:
@@ -200,10 +201,10 @@ def now() -> float:
 
 
 def auth_service():
-    """РђРєРєР°СѓРЅС‚С‹ СЃРѕР·РґР°СЋС‚СЃСЏ РїСЂРё РїРµСЂРІРѕРј РѕР±СЂР°С‰РµРЅРёРё, С‡С‚РѕР±С‹ СЃР°Р№С‚ РјРѕРі СЂР°Р±РѕС‚Р°С‚СЊ Рё Р±РµР· РЅРёС…."""
+    """Аккаунты создаются при первом обращении, чтобы сайт мог работать и без них."""
     global AUTH
     if AuthService is None:
-        raise RuntimeError("РњРѕРґСѓР»СЊ Р°РєРєР°СѓРЅС‚РѕРІ РЅРµРґРѕСЃС‚СѓРїРµРЅ: " + AUTH_IMPORT_ERROR)
+        raise RuntimeError("Модуль аккаунтов недоступен: " + AUTH_IMPORT_ERROR)
     if AUTH is None:
         with _AUTH_LOCK:
             if AUTH is None:
@@ -243,12 +244,12 @@ def human_size(num: int) -> str:
     try:
         num = float(num)
     except Exception:
-        return "0 Р‘"
-    for unit in ("Р‘", "РљР‘", "РњР‘", "Р“Р‘"):
-        if num < 1024 or unit == "Р“Р‘":
-            return f"{num:.0f} {unit}" if unit in ("Р‘", "РљР‘") else f"{num:.1f} {unit}"
+        return "0 Б"
+    for unit in ("Б", "КБ", "МБ", "ГБ"):
+        if num < 1024 or unit == "ГБ":
+            return f"{num:.0f} {unit}" if unit in ("Б", "КБ") else f"{num:.1f} {unit}"
         num /= 1024
-    return f"{num:.1f} Р“Р‘"
+    return f"{num:.1f} ГБ"
 
 
 def sanitize_ext(ext: str) -> str:
@@ -268,7 +269,7 @@ def parse_artist_title(name: str) -> tuple[str, str]:
     match = re.match(r"^\s*(.{1,80}?)\s+[-вЂ“вЂ”]\s+(.+?)\s*$", base)
     if match:
         return match.group(1).strip(), match.group(2).strip()
-    return "", base or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ"
+    return "", base or "Без названия"
 
 
 def clean_title(title: str) -> str:
@@ -279,7 +280,7 @@ def clean_title(title: str) -> str:
     ]
     for pattern in patterns:
         value = re.sub(pattern, "", value, flags=re.IGNORECASE)
-    return value.strip() or str(title or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ")
+    return value.strip() or str(title or "Без названия")
 
 
 def is_audio_name(name: str) -> bool:
@@ -313,12 +314,12 @@ def source_label(source: str) -> str:
         "youtube": "YouTube",
         "soundcloud": "SoundCloud",
         "rutube": "RuTube",
-        "archive": "РђСЂС…РёРІ",
+        "archive": "Архив",
         "vk": "VK",
-        "files": "Р¤Р°Р№Р»",
-        "url": "РРЅС‚РµСЂРЅРµС‚",
-        "internet": "РРЅС‚РµСЂРЅРµС‚",
-    }.get(source, "РРЅС‚РµСЂРЅРµС‚")
+        "files": "Файл",
+        "url": "Интернет",
+        "internet": "Интернет",
+    }.get(source, "Интернет")
 
 
 def http_json(url: str, timeout: float = 20.0, headers: dict | None = None):
@@ -344,7 +345,7 @@ def fetch_bytes(url: str, timeout: float = 20.0, limit: int = 6 * 1024 * 1024, r
         content_type = (response.headers.get_content_type() or "").lower()
         data = response.read(limit + 1)
         if len(data) > limit:
-            raise ValueError("Р¤Р°Р№Р» СЃР»РёС€РєРѕРј Р±РѕР»СЊС€РѕР№")
+            raise ValueError("Файл слишком большой")
         return data, content_type
 
 
@@ -353,13 +354,13 @@ def escape_lucene(query: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# Р‘РёР±Р»РёРѕС‚РµРєР°
+# Библиотека
 # --------------------------------------------------------------------------
 
 def public_track(track: dict) -> dict:
     return {
         "id": track.get("id"),
-        "title": track.get("title") or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ",
+        "title": track.get("title") or "Без названия",
         "artist": track.get("artist") or "",
         "album": track.get("album") or "",
         "duration": float(track.get("duration") or 0),
@@ -369,6 +370,7 @@ def public_track(track: dict) -> dict:
         "source_url": track.get("source_url") or "",
         "addedAt": track.get("addedAt") or 0,
         "hasCover": bool(track.get("cover")),
+        "coverUrl": proxy_thumb_url(str(track.get("thumbnail") or "")),
         "ext": track.get("ext") or "",
     }
 
@@ -378,7 +380,7 @@ def prepare_persistent_dirs() -> None:
     root = Path("/data")
     if not remote_allowed() or not root.exists():
         return
-    for folder in ("music", "covers", "thumbs", "tmp", "lyrics"):
+    for folder in ("music", "covers", "playlist-audio", "thumbs", "tmp", "lyrics"):
         try:
             (root / folder).mkdir(parents=True, exist_ok=True)
         except Exception as exc:
@@ -386,6 +388,7 @@ def prepare_persistent_dirs() -> None:
     for local, target in (
         (MEDIA_DIR, root / "music"),
         (COVERS_DIR, root / "covers"),
+        (PLAYLIST_AUDIO_DIR, root / "playlist-audio"),
         (TMP_DIR, root / "tmp"),
         (THUMB_DIR, root / "thumbs"),
         (LYRICS_DIR, root / "lyrics"),
@@ -425,7 +428,7 @@ def load_library() -> None:
                 with LIBRARY_FILE.open("r", encoding="utf-8") as fh:
                     data = json.load(fh)
             except Exception as exc:
-                log(f"РќРµ СѓРґР°Р»РѕСЃСЊ РїСЂРѕС‡РёС‚Р°С‚СЊ library.json: {exc}")
+                log(f"Не удалось прочитать library.json: {exc}")
                 backup = LIBRARY_FILE.with_suffix(".broken.json")
                 try:
                     shutil.copy2(LIBRARY_FILE, backup)
@@ -446,7 +449,7 @@ def load_library() -> None:
         tracks.sort(key=lambda item: item.get("addedAt") or 0)
         TRACKS = tracks
         if len(tracks) != len(raw or []):
-            log("Р’ Р±РёР±Р»РёРѕС‚РµРєРµ РЅР°Р№РґРµРЅС‹ Р·Р°РїРёСЃРё Р±РµР· С„Р°Р№Р»РѕРІ вЂ” РѕРЅРё РїСЂРѕРїСѓС‰РµРЅС‹.")
+            log("В библиотеке найдены записи без файлов — они пропущены.")
 
 
 def save_library() -> None:
@@ -478,7 +481,7 @@ def add_track(track: dict) -> dict:
         TRACKS.append(track)
         TRACKS.sort(key=lambda item: item.get("addedAt") or 0)
         save_library()
-    log(f"Р”РѕР±Р°РІР»РµРЅ С‚СЂРµРє: {track.get('artist') or 'вЂ”'} вЂ” {track.get('title')} ({track.get('file')})")
+    log(f"Добавлен трек: {track.get('artist') or '—'} — {track.get('title')} ({track.get('file')})")
     return public_track(track)
 
 
@@ -502,7 +505,23 @@ def remove_track(track_id: str, user_id: str = "", is_admin: bool = False) -> bo
                     if path.is_file():
                         path.unlink()
                 except Exception as exc:
-                    log(f"РќРµ СѓРґР°Р»РѕСЃСЊ СѓРґР°Р»РёС‚СЊ С„Р°Р№Р» {path}: {exc}")
+                    log(f"Не удалось удалить файл {path}: {exc}")
+            return True
+    return False
+
+
+def unregister_track(track_id: str, keep_file: bool = True) -> bool:
+    """Убрать трек из общей библиотеки, не удаляя физические файлы.
+
+    Используется при переносе трека в отдельное хранилище скачанных плейлистов.
+    """
+    with _LIBRARY_LOCK:
+        for index, track in enumerate(TRACKS):
+            if track.get("id") != track_id:
+                continue
+            TRACKS.pop(index)
+            save_library()
+            log(f"Трек снят с общей библиотеки: {track_id} (файлы сохранены: {keep_file})")
             return True
     return False
 
@@ -516,7 +535,7 @@ def find_cover(track: dict) -> Path | None:
 
 
 # --------------------------------------------------------------------------
-# РњРµС‚Р°РґР°РЅРЅС‹Рµ (mutagen) Рё РѕР±Р»РѕР¶РєРё
+# Метаданные (mutagen) и обложки
 # --------------------------------------------------------------------------
 
 def _tag_values(tags, keys) -> list[str]:
@@ -546,7 +565,7 @@ def read_audio_meta(path: Path) -> dict:
     try:
         audio = MutagenFile(str(path))
     except Exception as exc:
-        log(f"mutagen РЅРµ СЃРјРѕРі РѕС‚РєСЂС‹С‚СЊ {path.name}: {exc}")
+        log(f"mutagen не смог открыть {path.name}: {exc}")
         return meta
     if audio is None:
         return meta
@@ -585,7 +604,7 @@ def read_audio_meta(path: Path) -> dict:
         if not cover and tags is not None:
             pictures = tags.get("metadata_block_picture")
             if pictures:
-                # Ogg/FLAC РѕР±Р»РѕР¶РєРё РѕР±СЂР°Р±Р°С‚С‹РІР°СЋС‚СЃСЏ РЅРёР¶Рµ С‡РµСЂРµР· .pictures
+                # Ogg/FLAC обложки обрабатываются ниже через .pictures
                 pass
         pictures = getattr(audio, "pictures", None)
         if not cover and pictures:
@@ -596,7 +615,7 @@ def read_audio_meta(path: Path) -> dict:
         cover_mime = ""
     if not cover:
         try:
-            # MP4 РёРЅРѕРіРґР° РѕС‚РґР°С‘С‚ covr С‡РµСЂРµР· С‚РµРіРё Р±РµР· .get
+            # MP4 иногда отдаёт covr через теги без .get
             raw_tags = getattr(audio, "tags", None)
             if raw_tags and "covr" in raw_tags:
                 first = raw_tags["covr"][0]
@@ -624,7 +643,7 @@ def save_cover(track_id: str, data: bytes, mime: str = "", ext_hint: str = "") -
         ext = ".bmp"
     elif "jpeg" in mime or "jpg" in mime:
         ext = ".jpg"
-    # РќР°РґС‘Р¶РЅРµРµ РѕРїСЂРµРґРµР»СЏС‚СЊ С„РѕСЂРјР°С‚ РїРѕ СЃРёРіРЅР°С‚СѓСЂРµ, С‡РµРј РїРѕ С‚РµРіР°Рј.
+    # Надёжнее определять формат по сигнатуре, чем по тегам.
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         ext = ".png"
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
@@ -642,12 +661,12 @@ def save_cover(track_id: str, data: bytes, mime: str = "", ext_hint: str = "") -
         (COVERS_DIR / name).write_bytes(data)
         return name
     except Exception as exc:
-        log(f"РќРµ СѓРґР°Р»РѕСЃСЊ СЃРѕС…СЂР°РЅРёС‚СЊ РѕР±Р»РѕР¶РєСѓ: {exc}")
+        log(f"Не удалось сохранить обложку: {exc}")
         return ""
 
 
 def download_cover(track_id: str, url: str) -> str:
-    if not url:
+    if not url or not is_safe_fetch_url(url):
         return ""
     try:
         data, mime = fetch_bytes(url, timeout=16, limit=4 * 1024 * 1024)
@@ -663,7 +682,7 @@ def download_cover(track_id: str, url: str) -> str:
             ext = suffix if suffix in IMAGE_EXTS else ".jpg"
         return save_cover(track_id, data, mime, ext)
     except Exception as exc:
-        log(f"РћР±Р»РѕР¶РєР° РЅРµ СЃРєР°С‡Р°Р»Р°СЃСЊ ({url}): {exc}")
+        log(f"Обложка не скачалась ({url}): {exc}")
         return ""
 
 
@@ -678,7 +697,7 @@ def find_downloaded_thumb(folder: Path) -> Path | None:
 
 
 # --------------------------------------------------------------------------
-# РЎРєР°С‡РёРІР°РЅРёРµ
+# Скачивание
 # --------------------------------------------------------------------------
 
 def update_job(job_id: str, **changes) -> None:
@@ -701,7 +720,8 @@ def active_jobs_count() -> int:
         return sum(1 for job in _JOBS.values() if job.get("status") in ("queued", "resolving", "downloading", "processing"))
 
 
-def create_job(payload: dict) -> dict:
+def create_job(payload: dict, owner_id: str = "", *, scope: str = "library",
+               playlist_id: str = "", imported_id: str = "", thumbnail: str = "") -> dict:
     url = str(payload.get("url") or "").strip()
     archive_id = str(payload.get("archive_id") or "").strip()
     archive_file = str(payload.get("archive_file") or "").strip()
@@ -709,15 +729,15 @@ def create_job(payload: dict) -> dict:
     hint_artist = str(payload.get("artist") or "").strip()[:200]
 
     if not url and not (archive_id and archive_file):
-        raise ValueError("РќРµ СѓРєР°Р·Р°РЅР° СЃСЃС‹Р»РєР°")
+        raise ValueError("Не указана ссылка")
     if url:
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError("РќСѓР¶РЅР° РєРѕСЂСЂРµРєС‚РЅР°СЏ СЃСЃС‹Р»РєР° http:// РёР»Рё https://")
+            raise ValueError("Нужна корректная ссылка http:// или https://")
         if is_private_host(parsed.hostname or ""):
-            raise ValueError("Р›РѕРєР°Р»СЊРЅС‹Рµ Р°РґСЂРµСЃР° РЅРµ РїРѕРґРґРµСЂР¶РёРІР°СЋС‚СЃСЏ")
+            raise ValueError("Локальные адреса не поддерживаются")
     if archive_id and not re.match(r"^[A-Za-z0-9._-]{2,160}$", archive_id):
-        raise ValueError("РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ РёРґРµРЅС‚РёС„РёРєР°С‚РѕСЂ Р°СЂС…РёРІР°")
+        raise ValueError("Некорректный идентификатор архива")
 
     job_id = uid()
     source = "archive" if archive_id else source_from_url(url)
@@ -726,18 +746,23 @@ def create_job(payload: dict) -> dict:
         "status": "queued",
         "percent": 0,
         "indeterminate": True,
-        "title": hint_title or "РџРѕРґРіРѕС‚РѕРІРєР°вЂ¦",
+        "title": hint_title or "Подготовка…",
         "artist": hint_artist,
         "source": source,
         "source_label": source_label(source),
         "url": url,
         "archive_id": archive_id,
         "archive_file": archive_file,
-        "message": "Р’ РѕС‡РµСЂРµРґРё",
+        "message": "В очереди",
         "createdAt": now(),
         "updatedAt": now(),
         "track": None,
         "error": "",
+        "owner_id": owner_id,
+        "scope": "playlist" if scope == "playlist" else "library",
+        "playlistId": str(playlist_id or ""),
+        "importedId": str(imported_id or ""),
+        "thumbnail": str(thumbnail or "")[:2000],
     }
     with _JOBS_LOCK:
         _JOBS[job_id] = job
@@ -768,30 +793,30 @@ def run_job(job_id: str) -> None:
                 download_url(job_id, job.get("url") or "")
         except Exception as exc:
             message = friendly_download_error(exc)
-            log(f"РћС€РёР±РєР° Р·Р°РіСЂСѓР·РєРё {job_id}: {exc}\n{traceback.format_exc()}")
+            log(f"Ошибка загрузки {job_id}: {exc}\n{traceback.format_exc()}")
             update_job(job_id, status="error", error=message, message=message, indeterminate=False, percent=0)
 
 
 def friendly_download_error(exc: Exception) -> str:
     text = str(exc)
     lower = text.lower()
-    if "too long" in lower or "too-long" in lower or "СЃР»РёС€РєРѕРј РґР»РёРЅ" in lower:
-        return "Р’РёРґРµРѕ СЃР»РёС€РєРѕРј РґР»РёРЅРЅРѕРµ (Р»РёРјРёС‚ вЂ” 2 С‡Р°СЃР°). РџРѕРїСЂРѕР±СѓР№ РґСЂСѓРіРѕР№ СЂРѕР»РёРє."
-    if "too large" in lower or "СЃР»РёС€РєРѕРј Р±РѕР»СЊС€" in lower:
-        return "Р¤Р°Р№Р» СЃР»РёС€РєРѕРј Р±РѕР»СЊС€РѕР№ (Р»РёРјРёС‚ вЂ” 420 РњР‘)."
+    if "too long" in lower or "too-long" in lower or "слишком длин" in lower:
+        return "Видео слишком длинное (лимит — 2 часа). Попробуй другой ролик."
+    if "too large" in lower or "слишком больш" in lower:
+        return "Файл слишком большой (лимит — 420 МБ)."
     if "ffmpeg" in lower:
-        return "Р”Р»СЏ СЌС‚РѕРіРѕ РёСЃС‚РѕС‡РЅРёРєР° РЅСѓР¶РµРЅ ffmpeg, РЅРѕ РѕРЅ РЅРµ РЅР°Р№РґРµРЅ. Р”РѕР±Р°РІСЊ С‚СЂРµРє РєР°Рє С„Р°Р№Р»."
+        return "Для этого источника нужен ffmpeg, но он не найден. Добавь трек как файл."
     if "sign in" in lower or "bot" in lower or "403" in lower:
-        return "РСЃС‚РѕС‡РЅРёРє С‚СЂРµР±СѓРµС‚ РІС…РѕРґ РёР»Рё Р±Р»РѕРєРёСЂСѓРµС‚ Р·Р°РіСЂСѓР·РєСѓ. РџРѕРїСЂРѕР±СѓР№ РґСЂСѓРіРѕРµ РІРёРґРµРѕ РёР»Рё РґРѕР±Р°РІСЊ С„Р°Р№Р»."
+        return "Источник требует вход или блокирует загрузку. Попробуй другое видео или добавь файл."
     if "unsupported url" in lower:
-        return "Р­С‚Р° СЃСЃС‹Р»РєР° РЅРµ РїРѕРґРґРµСЂР¶РёРІР°РµС‚СЃСЏ. РџРѕРїСЂРѕР±СѓР№ РїСЂСЏРјСѓСЋ СЃСЃС‹Р»РєСѓ РЅР° Р°СѓРґРёРѕС„Р°Р№Р»."
+        return "Эта ссылка не поддерживается. Попробуй прямую ссылку на аудиофайл."
     if "timed out" in lower or "timeout" in lower:
-        return "РСЃС‚РѕС‡РЅРёРє РЅРµ РѕС‚РІРµС‚РёР» РІРѕРІСЂРµРјСЏ. РџСЂРѕРІРµСЂСЊ РёРЅС‚РµСЂРЅРµС‚ Рё РїРѕРїСЂРѕР±СѓР№ СЃРЅРѕРІР°."
+        return "Источник не ответил вовремя. Проверь интернет и попробуй снова."
     if "no video formats" in lower or "requested format" in lower:
-        return "РќРµ СѓРґР°Р»РѕСЃСЊ РЅР°Р№С‚Рё Р°СѓРґРёРѕРґРѕСЂРѕР¶РєСѓ Сѓ СЌС‚РѕРіРѕ СЂРѕР»РёРєР°."
+        return "Не удалось найти аудиодорожку у этого ролика."
     if "private" in lower or "unavailable" in lower:
-        return "РўСЂРµРє РЅРµРґРѕСЃС‚СѓРїРµРЅ: РІРѕР·РјРѕР¶РЅРѕ, РѕРЅ СѓРґР°Р»С‘РЅ РёР»Рё Р·Р°РєСЂС‹С‚."
-    return "РќРµ СѓРґР°Р»РѕСЃСЊ СЃРєР°С‡Р°С‚СЊ С‚СЂРµРє. РџРѕРїСЂРѕР±СѓР№ РґСЂСѓРіСѓСЋ СЃСЃС‹Р»РєСѓ РёР»Рё РґРѕР±Р°РІСЊ С„Р°Р№Р» СЃ РєРѕРјРїСЊСЋС‚РµСЂР°."
+        return "Трек недоступен: возможно, он удалён или закрыт."
+    return "Не удалось скачать трек. Попробуй другую ссылку или добавь файл с компьютера."
 
 
 def is_private_host(host: str) -> bool:
@@ -823,6 +848,11 @@ def is_public_host(host: str) -> bool:
     return not is_private_host(host)
 
 
+def is_safe_fetch_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(str(url or ""))
+    return parsed.scheme == "https" and bool(parsed.hostname) and is_public_host(parsed.hostname)
+
+
 def parse_lrc(text: str) -> list[dict]:
     lines: list[dict] = []
     pattern = re.compile(r"\[(\d{1,3}):(\d{2}(?:\.\d+)?)\](.*)")
@@ -838,11 +868,103 @@ def parse_lrc(text: str) -> list[dict]:
     return lines
 
 
+def parse_vtt(text: str) -> list[dict]:
+    lines: list[dict] = []
+    pattern = re.compile(r"(\d{1,2}:\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}\.\d{3})")
+    group_start = None
+    group_parts: list[str] = []
+    for block in re.split(r"\n\s*\n", text or ""):
+        match = pattern.search(block)
+        if not match:
+            continue
+        parts = match.group(1).split(":")
+        try:
+            stamp = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        except (ValueError, IndexError):
+            continue
+        body = [line.strip() for line in block[match.end():].splitlines()
+                if line.strip() and not line.startswith("WEBVTT")]
+        content = " ".join(body)
+        if not content:
+            continue
+        if group_parts and content == group_parts[-1]:
+            continue
+        if group_start is not None and stamp - group_start >= 8.0:
+            lines.append({"time": round(group_start, 2), "text": " ".join(group_parts)})
+            group_start, group_parts = None, []
+        if group_start is None:
+            group_start = stamp
+        group_parts.append(content)
+        if len(" ".join(group_parts)) >= 140:
+            lines.append({"time": round(group_start, 2), "text": " ".join(group_parts)})
+            group_start, group_parts = None, []
+    if group_start is not None and group_parts:
+        lines.append({"time": round(group_start, 2), "text": " ".join(group_parts)})
+    return lines
+
+
+def lyrics_from_info(info: dict) -> dict | None:
+    """Текст из метаданных/субтитров самого источника (YouTube, SoundCloud и т.д.)."""
+    if not info:
+        return None
+    raw = info.get("lyrics")
+    if isinstance(raw, dict):
+        raw = raw.get("lyrics") or raw.get("text") or ""
+    raw = str(raw or "").strip()
+    if raw and re.search(r"\[\d{1,3}:\d{2}", raw):
+        lines = parse_lrc(raw)
+        if lines:
+            return {"ok": True, "lines": lines, "synced": True, "source": "source-metadata"}
+    tracks = info.get("subtitles") or info.get("automatic_captions") or {}
+    if not isinstance(tracks, dict) or not tracks:
+        return None
+    chosen = None
+    for language in ("ru", "en"):
+        for key, formats in tracks.items():
+            if str(key).lower().startswith(language) and isinstance(formats, list):
+                chosen = formats
+                break
+        if chosen:
+            break
+    if not chosen:
+        chosen = next((value for value in tracks.values() if isinstance(value, list)), None)
+    if not chosen:
+        return None
+    fmt = next((f for f in chosen if str(f.get("ext")) == "vtt"), None) or chosen[0]
+    url = fmt.get("url") or ""
+    if not url or not is_safe_fetch_url(url):
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Neex/1.4"})
+        with urllib.request.urlopen(req, timeout=12) as response:
+            vtt = response.read(512_000).decode("utf-8", "replace")
+        lines = parse_vtt(vtt)
+        if lines:
+            return {"ok": True, "lines": lines, "synced": True, "source": "source-subtitles"}
+    except Exception as exc:
+        log(f"Не удалось получить субтитры источника: {exc}")
+    return None
+
+
+def lyrics_from_source_url(url: str) -> dict | None:
+    if not yt_dlp or not url:
+        return None
+    try:
+        with yt_dlp.YoutubeDL({"quiet": True, "skip_download": True, "noplaylist": True}) as ydl:
+            info = ydl.extract_info(url, download=False)
+        return lyrics_from_info(info)
+    except Exception as exc:
+        log(f"Не удалось получить текст из источника: {exc}")
+        return None
+
+
 def lyrics_cache_path(track_id: str) -> Path:
-    return LYRICS_DIR / (re.sub(r"[^a-zA-Z0-9_-]", "", track_id)[:80] + ".json")
+    return LYRICS_DIR / ("v4_" + re.sub(r"[^a-zA-Z0-9_-]", "", track_id)[:80] + ".json")
 
 
 def save_lyrics_cache(track_id: str, result: dict) -> None:
+    if not result.get("ok") or not result.get("lines"):
+        return
     try:
         lyrics_cache_path(track_id).write_text(
             json.dumps(result, ensure_ascii=False), encoding="utf-8"
@@ -867,18 +989,48 @@ def attach_lyrics_on_download(track_id: str, info: dict, title: str, artist: str
                 "source": "source", "title": title, "artist": artist,
             })
             return
+    source_result = lyrics_from_info(info)
+    if source_result and source_result.get("lines"):
+        source_result.update({"title": title, "artist": artist})
+        save_lyrics_cache(track_id, source_result)
+        return
     result = lyrics_for_track(track_id)
     if result.get("ok") and result.get("lines"):
         save_lyrics_cache(track_id, result)
 
 
-def lyrics_for_track(track_id: str) -> dict:
+def clear_lyrics_cache(track_id: str) -> bool:
+    """Удалить сохранённый текст одного трека. True, если файл был."""
+    try:
+        path = lyrics_cache_path(track_id)
+        if path.is_file():
+            path.unlink()
+            return True
+    except Exception as exc:
+        log(f"Не удалось удалить кэш текста {track_id}: {exc}")
+    return False
+
+
+def lyrics_for_track(track_id: str, refresh: bool = False) -> dict:
     track = find_track(track_id)
+    if not track and str(track_id).startswith("imp_"):
+        try:
+            import imported_playlists
+            found = imported_playlists.find_track_anywhere(sys.modules[__name__], track_id)
+            if found:
+                track = {
+                    "id": found.get("id") or track_id,
+                    "title": found.get("title") or "",
+                    "artist": found.get("artist") or "",
+                    "source_url": found.get("source_url") or "",
+                }
+        except Exception:
+            pass
     if not track:
         return {"ok": False, "lines": [], "error": "Трек не найден"}
 
     cache_file = lyrics_cache_path(track_id)
-    if cache_file.is_file():
+    if not refresh and cache_file.is_file():
         try:
             return json.loads(cache_file.read_text(encoding="utf-8"))
         except Exception:
@@ -919,31 +1071,48 @@ def lyrics_for_track(track_id: str) -> dict:
         except Exception as exc:
             log(f"Не удалось получить текст песни: {exc}")
     if not data:
+        source_result = lyrics_from_source_url(str(track.get("source_url") or ""))
+        if source_result and source_result.get("lines"):
+            source_result.update({"title": title, "artist": artist})
+            save_lyrics_cache(track_id, source_result)
+            return source_result
         return {"ok": False, "lines": [], "note": "Текст песни не найден"}
 
-    lines = parse_lrc(data.get("syncedLyrics") or "")
-    word_lines: list[list[dict]] = []
+    lines: list[dict] = []
+    word_lines_ok = False
     if yaml is not None and data.get("lyricsfile"):
         try:
             doc = yaml.safe_load(data["lyricsfile"]) or {}
             for entry in doc.get("lines") or []:
+                raw = str(entry.get("text") or "").strip()
+                if not raw:
+                    continue
                 words = []
                 for word in entry.get("words") or []:
-                    stamp = int(word.get("start_ms") or 0) / 1000
                     text = str(word.get("text") or "")
                     if text:
-                        words.append({"text": text, "time": round(stamp, 3)})
+                        words.append({
+                            "text": text,
+                            "time": round(int(word.get("start_ms") or 0) / 1000, 3),
+                        })
+                lines.append({
+                    "time": round(int(entry.get("start_ms") or 0) / 1000, 2),
+                    "text": raw,
+                    "words": words,
+                })
                 if words:
-                    word_lines.append(words)
+                    word_lines_ok = True
         except Exception:
-            word_lines = []
-    for index, line in enumerate(lines):
-        line["words"] = word_lines[index] if index < len(word_lines) else []
+            lines = []
+    if not lines:
+        lines = parse_lrc(data.get("syncedLyrics") or "")
+        for line in lines:
+            line["words"] = []
     result = {
         "ok": True,
         "lines": lines,
         "synced": bool(lines),
-        "wordSync": bool(word_lines),
+        "wordSync": word_lines_ok,
         "source": "LRCLIB",
         "title": data.get("trackName") or title,
         "artist": data.get("artistName") or artist,
@@ -964,9 +1133,9 @@ def progress_hook(job_id: str):
             downloaded = data.get("downloaded_bytes") or 0
             percent = round(downloaded * 100 / total, 1) if total else 0
             speed = data.get("speed") or 0
-            message = "РЎРєР°С‡РёРІР°СЋвЂ¦"
+            message = "Скачиваю…"
             if speed:
-                message = f"РЎРєР°С‡РёРІР°СЋвЂ¦ {human_size(int(speed))}/СЃ"
+                message = f"Скачиваю… {human_size(int(speed))}/с"
             update_job(
                 job_id,
                 status="downloading",
@@ -977,9 +1146,9 @@ def progress_hook(job_id: str):
                 totalBytes=safe_int(total),
             )
         elif status == "finished":
-            update_job(job_id, status="processing", percent=100, indeterminate=False, message="РћР±СЂР°Р±Р°С‚С‹РІР°СЋ Р°СѓРґРёРѕвЂ¦")
+            update_job(job_id, status="processing", percent=100, indeterminate=False, message="Обрабатываю аудио…")
         elif status == "error":
-            update_job(job_id, status="error", message="РћС€РёР±РєР° Р·Р°РіСЂСѓР·РєРё", indeterminate=False)
+            update_job(job_id, status="error", message="Ошибка загрузки", indeterminate=False)
     return hook
 
 
@@ -1026,15 +1195,15 @@ def choose_format(url: str) -> str:
 
 def download_url(job_id: str, url: str) -> None:
     if yt_dlp is None:
-        raise RuntimeError("yt-dlp РЅРµ СѓСЃС‚Р°РЅРѕРІР»РµРЅ")
+        raise RuntimeError("yt-dlp не установлен")
     source = source_from_url(url)
     update_job(
         job_id,
         status="resolving",
-        message="РџРѕР»СѓС‡Р°СЋ РёРЅС„РѕСЂРјР°С†РёСЋ Рѕ С‚СЂРµРєРµвЂ¦",
+        message="Получаю информацию о треке…",
         source=source,
         source_label=source_label(source),
-        title=(get_job(job_id) or {}).get("title") or "РџРѕРёСЃРє С‚СЂРµРєР°вЂ¦",
+        title=(get_job(job_id) or {}).get("title") or "Поиск трека…",
         indeterminate=True,
     )
     temp_dir = TMP_DIR / job_id
@@ -1050,10 +1219,10 @@ def download_url(job_id: str, url: str) -> None:
         if info and info.get("_type") == "playlist":
             entries = [e for e in (info.get("entries") or []) if e]
             if not entries:
-                raise RuntimeError("Р’ СЃСЃС‹Р»РєРµ РЅРµ РЅР°Р№РґРµРЅ РЅРё РѕРґРёРЅ С‚СЂРµРє")
+                raise RuntimeError("В ссылке не найден ни один трек")
             info = entries[0]
         if not info:
-            raise RuntimeError("РќРµ СѓРґР°Р»РѕСЃСЊ РїРѕР»СѓС‡РёС‚СЊ РґР°РЅРЅС‹Рµ С‚СЂРµРєР°")
+            raise RuntimeError("Не удалось получить данные трека")
         if info.get("duration") and info["duration"] > MAX_DURATION_SECONDS:
             raise RuntimeError("too long")
         finalize_downloaded_media(job_id, info, temp_dir)
@@ -1064,14 +1233,14 @@ def download_url(job_id: str, url: str) -> None:
 
 def finalize_downloaded_media(job_id: str, info: dict, temp_dir: Path) -> None:
     job = get_job(job_id) or {}
-    update_job(job_id, status="processing", message="РЎРѕС…СЂР°РЅСЏСЋ С‚СЂРµРєвЂ¦", percent=100, indeterminate=False)
+    update_job(job_id, status="processing", message="Сохраняю трек…", percent=100, indeterminate=False)
 
     media_candidates = [
         p for p in temp_dir.iterdir()
         if p.is_file() and p.suffix.lower() in AUDIO_EXTS and p.stat().st_size > 1024
     ]
     if not media_candidates:
-        raise RuntimeError("РђСѓРґРёРѕС„Р°Р№Р» РЅРµ РЅР°Р№РґРµРЅ РїРѕСЃР»Рµ Р·Р°РіСЂСѓР·РєРё")
+        raise RuntimeError("Аудиофайл не найден после загрузки")
     source_file = max(media_candidates, key=lambda p: p.stat().st_size)
 
     if source_file.stat().st_size > MAX_DOWNLOAD_BYTES:
@@ -1094,9 +1263,18 @@ def finalize_downloaded_media(job_id: str, info: dict, temp_dir: Path) -> None:
 
     audio_file, ext, duration = extract_audio_if_needed(source_file, info, duration, temp_dir)
 
-    track_id = uid()
+    playlist_scope = (job.get("scope") or "library") == "playlist"
+    imported_id = str(job.get("importedId") or "")
+    if playlist_scope:
+        if not re.match(r"^imp_[A-Za-z0-9_-]{1,60}$", imported_id):
+            raise ValueError("Некорректный идентификатор трека плейлиста")
+        track_id = imported_id
+        target_dir = PLAYLIST_AUDIO_DIR
+    else:
+        track_id = uid()
+        target_dir = MEDIA_DIR
     target_name = f"{track_id}{ext}"
-    target_path = MEDIA_DIR / target_name
+    target_path = target_dir / target_name
     shutil.move(str(audio_file), str(target_path))
 
     cover_name = ""
@@ -1122,7 +1300,7 @@ def finalize_downloaded_media(job_id: str, info: dict, temp_dir: Path) -> None:
 
     track = {
         "id": track_id,
-        "title": title or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ",
+        "title": title or "Без названия",
         "artist": artist,
         "album": album,
         "duration": round(duration or 0, 2),
@@ -1133,17 +1311,41 @@ def finalize_downloaded_media(job_id: str, info: dict, temp_dir: Path) -> None:
         "source_url": source_url,
         "addedAt": int(now() * 1000),
         "cover": cover_name,
+        "thumbnail": str(info.get("thumbnail") or ""),
+        "owner_id": str(job.get("owner_id") or ""),
     }
-    add_track(track)
+    if playlist_scope:
+        import imported_playlists
+        linked = imported_playlists.link_audio(
+            sys.modules[__name__],
+            str(job.get("owner_id") or ""),
+            str(job.get("playlistId") or ""),
+            track_id,
+            {
+                "audioFile": target_name,
+                "audioExt": ext,
+                "audioSize": target_path.stat().st_size,
+                "audioAddedAt": int(now() * 1000),
+            },
+        )
+        if not linked.get("ok"):
+            raise RuntimeError(linked.get("error") or "Не удалось привязать трек к плейлисту")
+    else:
+        add_track(track)
     attach_lyrics_on_download(track_id, info, title, artist)
     shutil.rmtree(temp_dir, ignore_errors=True)
     public = public_track(track)
+    if playlist_scope:
+        public.update({
+            "playlistAudio": True,
+            "audioUrl": "/api/playlist/imported/audio/" + urllib.parse.quote(track_id, safe=""),
+        })
     update_job(
         job_id,
         status="done",
         percent=100,
         indeterminate=False,
-        message="Р“РѕС‚РѕРІРѕ вЂ” С‚СЂРµРє РІ РїР»РµР№Р»РёСЃС‚Рµ",
+        message="Готово — трек в скачанном плейлисте" if playlist_scope else "Готово — трек в плейлисте",
         title=public["title"],
         artist=public["artist"],
         track=public,
@@ -1158,7 +1360,7 @@ def extract_audio_if_needed(source: Path, info: dict, duration: float, temp_dir:
     if source.suffix.lower() in DIRECT_AUDIO_EXTS and (not vcodec or vcodec == "none"):
         return source, ext, duration
     if not FFMPEG:
-        # Р‘РµР· ffmpeg РѕСЃС‚Р°РІР»СЏРµРј РёСЃС…РѕРґРЅС‹Р№ С„Р°Р№Р» вЂ” Р±СЂР°СѓР·РµСЂ СЃРјРѕР¶РµС‚ РІРѕСЃРїСЂРѕРёР·РІРµСЃС‚Рё Р·РІСѓРє.
+        # Без ffmpeg оставляем исходный файл — браузер сможет воспроизвести звук.
         return source, ext, duration
 
     is_aac = "aac" in acodec.lower() or "mp4a" in acodec.lower()
@@ -1182,10 +1384,10 @@ def extract_audio_if_needed(source: Path, info: dict, duration: float, temp_dir:
             except Exception:
                 pass
             return output, target_ext, duration
-        log(f"ffmpeg РЅРµ СЃРјРѕРі РёР·РІР»РµС‡СЊ Р·РІСѓРє: {result.stderr[-600:]}")
+        log(f"ffmpeg не смог извлечь звук: {result.stderr[-600:]}")
     except Exception as exc:
-        log(f"ffmpeg РѕС€РёР±РєР°: {exc}")
-    # Р•СЃР»Рё РєРѕРїРёСЂРѕРІР°РЅРёРµ РЅРµ СѓРґР°Р»РѕСЃСЊ, РїСЂРѕР±СѓРµРј РїРµСЂРµРєРѕРґРёСЂРѕРІР°С‚СЊ РІ AAC.
+        log(f"ffmpeg ошибка: {exc}")
+    # Если копирование не удалось, пробуем перекодировать в AAC.
     if target_ext != ".m4a" or codec_args[1] != "copy":
         try:
             output = temp_dir / "audio.m4a"
@@ -1198,7 +1400,7 @@ def extract_audio_if_needed(source: Path, info: dict, duration: float, temp_dir:
                     pass
                 return output, ".m4a", duration
         except Exception as exc:
-            log(f"ffmpeg РїРµСЂРµРєРѕРґРёСЂРѕРІР°РЅРёРµ РЅРµ СѓРґР°Р»РѕСЃСЊ: {exc}")
+            log(f"ffmpeg перекодирование не удалось: {exc}")
     return source, ext, duration
 
 
@@ -1209,10 +1411,11 @@ def subprocess_kwargs() -> dict:
 
 
 def download_archive(job_id: str, identifier: str, file_name: str) -> None:
-    update_job(job_id, status="resolving", message="РћС‚РєСЂС‹РІР°СЋ Р°СЂС…РёРІвЂ¦", indeterminate=True)
+    job = get_job(job_id) or {}
+    update_job(job_id, status="resolving", message="Открываю архив…", indeterminate=True)
     meta = http_json(f"https://archive.org/metadata/{urllib.parse.quote(identifier)}", timeout=25)
     if not isinstance(meta, dict):
-        raise RuntimeError("РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ РѕС‚РІРµС‚ Р°СЂС…РёРІР°")
+        raise RuntimeError("Некорректный ответ архива")
     files = meta.get("files") or []
     chosen = None
     for item in files:
@@ -1220,7 +1423,7 @@ def download_archive(job_id: str, identifier: str, file_name: str) -> None:
             chosen = item
             break
     if not chosen:
-        raise RuntimeError("Р¤Р°Р№Р» РЅРµ РЅР°Р№РґРµРЅ РІ Р°СЂС…РёРІРµ")
+        raise RuntimeError("Файл не найден в архиве")
     server = meta.get("server") or "archive.org"
     directory = meta.get("dir") or f"/{identifier}"
     url = f"https://archive.org/download/{urllib.parse.quote(identifier)}/{urllib.parse.quote(file_name, safe='')}"
@@ -1240,8 +1443,8 @@ def download_archive(job_id: str, identifier: str, file_name: str) -> None:
         title=str(title),
         artist=str(artist),
         source="archive",
-        source_label="РђСЂС…РёРІ",
-        message="РЎРєР°С‡РёРІР°СЋвЂ¦",
+        source_label="Архив",
+        message="Скачиваю…",
         indeterminate=True,
     )
     request = urllib.request.Request(url, headers={"User-Agent": UA})
@@ -1263,9 +1466,9 @@ def download_archive(job_id: str, identifier: str, file_name: str) -> None:
                 indeterminate=not bool(total),
                 downloadedBytes=downloaded,
                 totalBytes=total,
-                message=f"РЎРєР°С‡РёРІР°СЋвЂ¦ {human_size(downloaded)}" + (f" РёР· {human_size(total)}" if total else ""),
+                message=f"Скачиваю… {human_size(downloaded)}" + (f" из {human_size(total)}" if total else ""),
             )
-    update_job(job_id, status="processing", message="РЎРѕС…СЂР°РЅСЏСЋ С‚СЂРµРєвЂ¦", indeterminate=False, percent=100)
+    update_job(job_id, status="processing", message="Сохраняю трек…", indeterminate=False, percent=100)
     track_id = uid()
     final_name = f"{track_id}{ext}"
     final_path = MEDIA_DIR / final_name
@@ -1291,11 +1494,12 @@ def download_archive(job_id: str, identifier: str, file_name: str) -> None:
         "source_url": f"https://archive.org/details/{identifier}",
         "addedAt": int(now() * 1000),
         "cover": cover_name,
+        "owner_id": str(job.get("owner_id") or ""),
     }
     add_track(track)
     shutil.rmtree(temp_dir, ignore_errors=True)
     public = public_track(track)
-    update_job(job_id, status="done", percent=100, indeterminate=False, message="Р“РѕС‚РѕРІРѕ вЂ” С‚СЂРµРє РІ РїР»РµР№Р»РёСЃС‚Рµ", title=public["title"], artist=public["artist"], track=public)
+    update_job(job_id, status="done", percent=100, indeterminate=False, message="Готово — трек в плейлисте", title=public["title"], artist=public["artist"], track=public)
 
 
 def parse_archive_length(value) -> float:
@@ -1320,7 +1524,7 @@ def parse_archive_length(value) -> float:
 
 
 # --------------------------------------------------------------------------
-# РџРѕРёСЃРє
+# Поиск
 # --------------------------------------------------------------------------
 
 def search_rutube(query: str) -> list[dict]:
@@ -1339,7 +1543,7 @@ def search_rutube(query: str) -> list[dict]:
             artist = author.get("name") or ""
         else:
             artist = str(author or "")
-        title = clean_title(item.get("title") or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ")
+        title = clean_title(item.get("title") or "Без названия")
         thumb = item.get("thumbnail_url") or ""
         if urllib.parse.urlparse(thumb).scheme not in ("http", "https"):
             thumb = ""
@@ -1363,7 +1567,7 @@ def search_rutube(query: str) -> list[dict]:
 
 
 def search_soundcloud(query: str) -> list[dict]:
-    """РџРѕРёСЃРє РІ SoundCloud С‡РµСЂРµР· yt-dlp. РџР»РµРµСЂ вЂ” РѕС„РёС†РёР°Р»СЊРЅС‹Р№ iframe SoundCloud."""
+    """Поиск в SoundCloud через yt-dlp. Плеер — официальный iframe SoundCloud."""
     if yt_dlp is None:
         return []
     opts = {
@@ -1386,7 +1590,7 @@ def search_soundcloud(query: str) -> list[dict]:
         webpage = entry.get("webpage_url") or entry.get("url") or ""
         if not webpage.startswith("http"):
             continue
-        title = clean_title(entry.get("title") or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ")
+        title = clean_title(entry.get("title") or "Без названия")
         artist = entry.get("uploader") or entry.get("channel") or ""
         duration = safe_int(entry.get("duration"))
         if duration and duration > MAX_DURATION_SECONDS:
@@ -1447,7 +1651,7 @@ def search_archive(query: str) -> list[dict]:
         thumb = f"https://archive.org/services/img/{urllib.parse.quote(identifier)}"
         results.append({
             "source": "archive",
-            "source_label": "РђСЂС…РёРІ",
+            "source_label": "Архив",
             "title": title,
             "artist": str(creator),
             "duration": 0,
@@ -1484,7 +1688,7 @@ def search_youtube(query: str) -> list[dict]:
         if not entry:
             continue
         video_id = entry.get("id") or ""
-        title = clean_title(entry.get("title") or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ")
+        title = clean_title(entry.get("title") or "Без названия")
         artist = entry.get("uploader") or entry.get("channel") or ""
         duration = safe_int(entry.get("duration"))
         webpage = entry.get("webpage_url") or entry.get("url") or (f"https://www.youtube.com/watch?v={video_id}" if video_id else "")
@@ -1523,13 +1727,13 @@ def search_music(query: str) -> dict:
     global _YT_BLOCKED_UNTIL, _SC_BLOCKED_UNTIL
     query = str(query or "").strip()
     if len(query) < 2:
-        raise ValueError("Р’РІРµРґРё С…РѕС‚СЏ Р±С‹ 2 СЃРёРјРІРѕР»Р°")
+        raise ValueError("Введи хотя бы 2 символа")
     if len(query) > 160:
-        raise ValueError("РЎР»РёС€РєРѕРј РґР»РёРЅРЅС‹Р№ Р·Р°РїСЂРѕСЃ")
+        raise ValueError("Слишком длинный запрос")
     if re.match(r"^https?://", query, flags=re.IGNORECASE):
         return {
             "results": [],
-            "note": "РЎСЃС‹Р»РєР° СЂР°СЃРїРѕР·РЅР°РЅР°. РќР°Р¶РјРё В«РЎРєР°С‡Р°С‚СЊВ», С‡С‚РѕР±С‹ РґРѕР±Р°РІРёС‚СЊ С‚СЂРµРє.",
+            "note": "Ссылка распознана. Нажми «Скачать», чтобы добавить трек.",
             "url": query,
             "mode": "url",
             "query": query,
@@ -1560,7 +1764,7 @@ def search_music(query: str) -> dict:
         try:
             sources[key] = future.result(timeout=timeout)
         except Exception as exc:
-            log(f"РџРѕРёСЃРє {key} РЅРµ СЃСЂР°Р±РѕС‚Р°Р»: {exc}")
+            log(f"Поиск {key} не сработал: {exc}")
             notes.append(key)
             if key == "youtube":
                 _YT_BLOCKED_UNTIL = now() + 900
@@ -1568,7 +1772,7 @@ def search_music(query: str) -> dict:
                 _SC_BLOCKED_UNTIL = now() + 900
     executor.shutdown(wait=False, cancel_futures=True)
 
-    # Р§РµСЂРµРґСѓРµРј РёСЃС‚РѕС‡РЅРёРєРё, С‡С‚РѕР±С‹ РІС‹РґР°С‡Р° РЅРµ Р±С‹Р»Р° Р·Р°Р±РёС‚Р° РѕРґРЅРёРј СЃР°Р№С‚РѕРј.
+    # Чередуем источники, чтобы выдача не была забита одним сайтом.
     order = ["youtube", "soundcloud", "rutube", "archive"]
     max_len = max([len(sources.get(k) or []) for k in order] + [0])
     for index in range(max_len):
@@ -1580,7 +1784,7 @@ def search_music(query: str) -> dict:
 
     note = ""
     if "youtube" in notes:
-        note = "YouTube СЃРµР№С‡Р°СЃ РЅРµРґРѕСЃС‚СѓРїРµРЅ РІ СЌС‚РѕР№ СЃРµС‚Рё. РџРѕРєР°Р·Р°РЅС‹ SoundCloud, RuTube Рё Р±РµСЃРїР»Р°С‚РЅС‹Р№ Р°СЂС…РёРІ."
+        note = "YouTube сейчас недоступен в этой сети. Показаны SoundCloud, RuTube и бесплатный архив."
     payload = {"results": results, "note": note, "query": query, "at": now()}
     if len(_SEARCH_CACHE) > 80:
         for key in sorted(_SEARCH_CACHE, key=lambda k: _SEARCH_CACHE[k][0])[:20]:
@@ -1592,10 +1796,10 @@ def search_music(query: str) -> dict:
 def archive_files(identifier: str) -> dict:
     identifier = str(identifier or "").strip()
     if not re.match(r"^[A-Za-z0-9._-]{2,160}$", identifier):
-        raise ValueError("РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ РёРґРµРЅС‚РёС„РёРєР°С‚РѕСЂ")
+        raise ValueError("Некорректный идентификатор")
     meta = http_json(f"https://archive.org/metadata/{urllib.parse.quote(identifier)}", timeout=25)
     if not isinstance(meta, dict):
-        raise ValueError("РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ РѕС‚РІРµС‚ Р°СЂС…РёРІР°")
+        raise ValueError("Некорректный ответ архива")
     metadata = meta.get("metadata") or {}
     title = metadata.get("title") or identifier
     creator = metadata.get("creator") or ""
@@ -1622,7 +1826,7 @@ def archive_files(identifier: str) -> dict:
             "ext": ext,
         })
     if not all_files:
-        raise ValueError("Р’ СЌС‚РѕРј СЌР»РµРјРµРЅС‚Рµ Р°СЂС…РёРІР° РЅРµС‚ РѕС‚РґРµР»СЊРЅС‹С… Р°СѓРґРёРѕС„Р°Р№Р»РѕРІ")
+        raise ValueError("В этом элементе архива нет отдельных аудиофайлов")
 
     def rank(item: dict) -> int:
         fmt = item["format"].lower()
@@ -1641,7 +1845,7 @@ def archive_files(identifier: str) -> dict:
             return 5
         return 6
 
-    # Р•СЃР»Рё РµСЃС‚СЊ mp3, РЅРµ РїРѕРєР°Р·С‹РІР°РµРј РґСѓР±Р»Рё РІ lossless вЂ” С‚Р°Рє РїСЂРѕС‰Рµ РІС‹Р±СЂР°С‚СЊ.
+    # Если есть mp3, не показываем дубли в lossless — так проще выбрать.
     best_rank = min(rank(x) for x in all_files)
     if best_rank <= 1:
         all_files = [x for x in all_files if rank(x) <= 1]
@@ -1656,14 +1860,14 @@ def archive_files(identifier: str) -> dict:
 
 
 # --------------------------------------------------------------------------
-# Р›РѕРєР°Р»СЊРЅС‹Рµ С„Р°Р№Р»С‹
+# Локальные файлы
 # --------------------------------------------------------------------------
 
 def import_uploaded_file(name: str, title_hint: str, artist_hint: str, data_path: Path,
                          mime: str, owner_id: str = "") -> dict:
     ext = filename_ext(name)
     if not ext:
-        raise ValueError("Р¤РѕСЂРјР°С‚ С„Р°Р№Р»Р° РЅРµ РїРѕРґРґРµСЂР¶РёРІР°РµС‚СЃСЏ")
+        raise ValueError("Формат файла не поддерживается")
     track_id = uid()
     dest_name = f"{track_id}{ext}"
     dest = MEDIA_DIR / dest_name
@@ -1681,7 +1885,7 @@ def import_uploaded_file(name: str, title_hint: str, artist_hint: str, data_path
         cover_name = save_cover(track_id, meta["cover_bytes"], meta["cover_mime"])
     track = {
         "id": track_id,
-        "title": title or "Р‘РµР· РЅР°Р·РІР°РЅРёСЏ",
+        "title": title or "Без названия",
         "artist": artist,
         "album": meta["album"],
         "duration": round(meta["duration"] or 0, 2),
@@ -1699,7 +1903,7 @@ def import_uploaded_file(name: str, title_hint: str, artist_hint: str, data_path
 
 
 # --------------------------------------------------------------------------
-# HTTP-СЃРµСЂРІРµСЂ
+# HTTP-сервер
 # --------------------------------------------------------------------------
 
 class NeexHandler(BaseHTTPRequestHandler):
@@ -1707,7 +1911,7 @@ class NeexHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args) -> None:
-        # РќРµ Р·Р°СЃРѕСЂСЏРµРј РєРѕРЅСЃРѕР»СЊ, РЅРѕ РїРёС€РµРј РІ Р»РѕРі.
+        # Не засоряем консоль, но пишем в лог.
         log("HTTP " + (fmt % args))
 
     def log_request(self, code="-", size="-") -> None:
@@ -1744,10 +1948,10 @@ class NeexHandler(BaseHTTPRequestHandler):
 
         client_addr = self.client_address[0] if self.client_address else ""
         if client_addr not in ("127.0.0.1", "::1") and not remote_allowed():
-            self.send_json({"error": "Р”РѕСЃС‚СѓРї С‚РѕР»СЊРєРѕ СЃ СЌС‚РѕРіРѕ РєРѕРјРїСЊСЋС‚РµСЂР°"}, status=403)
+            self.send_json({"error": "Доступ только с этого компьютера"}, status=403)
             return
         if self.command in ("POST",) and not self.origin_allowed():
-            self.send_json({"error": "Р—Р°РїСЂРѕСЃ СЃ РґСЂСѓРіРѕРіРѕ СЃР°Р№С‚Р° РѕС‚РєР»РѕРЅС‘РЅ"}, status=403)
+            self.send_json({"error": "Запрос с другого сайта отклонён"}, status=403)
             return
         if path.startswith("/api/"):
             CLIENT_SEEN = True
@@ -1798,11 +2002,42 @@ class NeexHandler(BaseHTTPRequestHandler):
                 tracks = self.visible_tracks()
                 self.send_json({"tracks": tracks, "stats": stats_for(tracks)})
                 return
+            if path == "/api/lyrics/cache/clear" and self.command == "POST":
+                clear_user = self.require_user()
+                if not rate_limit_local("lyrics-clear:" + client_addr, 10, 60):
+                    self.send_json({"error": "Слишком много запросов очистки текста"}, status=429)
+                    return
+                payload = self.read_json_body()
+                track_id = re.sub(r"[^A-Za-z0-9_-]", "", str(payload.get("id") or ""))[:80]
+                if not track_id:
+                    self.send_json({"error": "Не указан трек"}, status=400)
+                    return
+                uid = str(clear_user.get("id") or "")
+                is_admin = clear_user.get("role") == "admin"
+                allowed = is_admin
+                if not allowed and any(str(t.get("id")) == track_id for t in self.visible_tracks()):
+                    allowed = True
+                if not allowed and track_id.startswith("imp_"):
+                    playlist_id = str(payload.get("playlistId") or "")
+                    if playlist_id:
+                        import imported_playlists
+                        detail = imported_playlists.get_playlist(sys.modules[__name__], uid, playlist_id)
+                        if detail.get("ok") and any(
+                            str(t.get("id")) == track_id
+                            for t in (detail["playlist"].get("tracks") or [])
+                        ):
+                            allowed = True
+                if remote_allowed() and not allowed:
+                    raise ValueError("Этот трек очищать нельзя")
+                removed = clear_lyrics_cache(track_id)
+                self.send_json({"ok": True, "removed": removed, "id": track_id})
+                return
             if path.startswith("/api/lyrics/"):
                 if not rate_limit_local("lyrics:" + client_addr, 25, 60):
                     self.send_json({"ok": False, "lines": [], "note": "Слишком много запросов текста"}, status=429)
                     return
-                self.send_json(lyrics_for_track(path.rsplit("/", 1)[-1]))
+                refresh = (query.get("refresh") or [""])[0] in ("1", "true")
+                self.send_json(lyrics_for_track(path.rsplit("/", 1)[-1], refresh=refresh))
                 return
             if path == "/api/audio/" or path.startswith("/api/audio/"):
                 track_id = path.rsplit("/", 1)[-1]
@@ -1823,7 +2058,7 @@ class NeexHandler(BaseHTTPRequestHandler):
                 job_id = path.rsplit("/", 1)[-1]
                 job = get_job(job_id)
                 if not job:
-                    self.send_json({"error": "Р—Р°РґР°С‡Р° РЅРµ РЅР°Р№РґРµРЅР°"}, status=404)
+                    self.send_json({"error": "Задача не найдена"}, status=404)
                 else:
                     self.send_json({"job": job})
                 return
@@ -1839,12 +2074,12 @@ class NeexHandler(BaseHTTPRequestHandler):
                 self.send_json(archive_files(identifier))
                 return
             if path == "/api/download" and self.command == "POST":
-                self.require_user()
+                download_user = self.require_user()
                 if not rate_limit_local("dl:" + (self.client_address[0] if self.client_address else ""), 12, 60):
                     self.send_json({"error": "Слишком много загрузок. Подожди минуту."}, status=429)
                     return
                 payload = self.read_json_body()
-                job = create_job(payload)
+                job = create_job(payload, str(download_user.get("id") or ""))
                 self.send_json({"job": job}, status=202)
                 return
             if path == "/api/upload" and self.command == "POST":
@@ -1862,7 +2097,7 @@ class NeexHandler(BaseHTTPRequestHandler):
                 payload = self.read_json_body()
                 track_id = str(payload.get("id") or "")
                 if not track_id:
-                    self.send_json({"error": "РќРµ СѓРєР°Р·Р°РЅ С‚СЂРµРє"}, status=400)
+                    self.send_json({"error": "Не указан трек"}, status=400)
                     return
                 ok = remove_track(
                     track_id,
@@ -1901,9 +2136,9 @@ class NeexHandler(BaseHTTPRequestHandler):
         except ConnectionAbortedError:
             pass
         except Exception as exc:
-            log(f"Р’РЅСѓС‚СЂРµРЅРЅСЏСЏ РѕС€РёР±РєР° РЅР° {path}: {exc}\n{traceback.format_exc()}")
+            log(f"Внутренняя ошибка на {path}: {exc}\n{traceback.format_exc()}")
             try:
-                self.send_json({"error": "Р’РЅСѓС‚СЂРµРЅРЅСЏСЏ РѕС€РёР±РєР° СЃРµСЂРІРµСЂР°"}, status=500)
+                self.send_json({"error": "Внутренняя ошибка сервера"}, status=500)
             except Exception:
                 pass
 
@@ -1915,12 +2150,12 @@ class NeexHandler(BaseHTTPRequestHandler):
             if AuthService is not None:
                 return auth_service().origin_allowed(origin, self.headers.get("Host") or "")
         except Exception as exc:
-            log(f"РџСЂРѕРІРµСЂРєР° Origin С‡РµСЂРµР· РјРѕРґСѓР»СЊ Р°РєРєР°СѓРЅС‚РѕРІ РЅРµ СѓРґР°Р»Р°СЃСЊ: {exc}")
+            log(f"Проверка Origin через модуль аккаунтов не удалась: {exc}")
         expected = f"http://127.0.0.1:{self.server.server_address[1]}"
         expected2 = f"http://localhost:{self.server.server_address[1]}"
         return origin.rstrip("/") in (expected, expected2)
 
-    # ------------------------------------------------------ Р°РєРєР°СѓРЅС‚С‹ Рё РѕРЅР»Р°Р№РЅ
+    # ------------------------------------------------------ аккаунты и онлайн
 
     def cookie(self, name: str) -> str:
         return cookie_value(self.headers.get("Cookie") or "", name)
@@ -1951,6 +2186,8 @@ class NeexHandler(BaseHTTPRequestHandler):
 
     def visible_tracks(self) -> list[dict]:
         """Плейлист пользователя: только треки, которые он сам сохранил."""
+        if not remote_allowed():
+            return get_tracks()
         token = self.cookie(SESSION_COOKIE)
         if not token or AUTH is None:
             return []
@@ -1964,7 +2201,7 @@ class NeexHandler(BaseHTTPRequestHandler):
         auth = auth_service()
         providers = dict(auth.providers())
         ua = (self.headers.get("User-Agent") or "").lower()
-        # Google Р·Р°РїСЂРµС‰Р°РµС‚ OAuth РІРЅСѓС‚СЂРё WebView, РїРѕСЌС‚РѕРјСѓ РІ APK РєРЅРѕРїРєСѓ РЅРµ РїРѕРєР°Р·С‹РІР°РµРј.
+        # Google запрещает OAuth внутри WebView, поэтому в APK кнопку не показываем.
         if "neexandroid" in ua:
             providers["google"] = False
         return providers
@@ -1997,6 +2234,7 @@ class NeexHandler(BaseHTTPRequestHandler):
     def handle_auth_api(self, path: str, query: dict) -> None:
         auth = auth_service()
         method = self.command
+        head_only = method == "HEAD"
         ip = self.client_ip()
         ua = self.headers.get("User-Agent") or ""
 
@@ -2005,7 +2243,7 @@ class NeexHandler(BaseHTTPRequestHandler):
             user, csrf, new_csrf = auth.me(token, self.cookie(CSRF_COOKIE))
             cookies = []
             if user and token:
-                # РљР°Р¶РґС‹Р№ Р·Р°С…РѕРґ РїСЂРѕРґР»РµРІР°РµС‚ РІС…РѕРґ РµС‰С‘ РЅР° SESSION_DAYS РґРЅРµР№.
+                # Каждый заход продлевает вход ещё на SESSION_DAYS дней.
                 cookies.append(auth.session_cookie(token))
             if new_csrf:
                 cookies.append(auth.csrf_cookie(csrf))
@@ -2181,7 +2419,7 @@ class NeexHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/presence/ping" and method in ("POST", "GET"):
-            if not rate_limit_local("presence:" + (self.client_address[0] if self.client_address else ""), 30, 60):
+            if not rate_limit_local("presence:" + self.client_ip(), 30, 60):
                 self.send_json({"ok": True, "limited": True})
                 return
             payload, signed, new_cookie = auth.presence_ping(
@@ -2195,11 +2433,13 @@ class NeexHandler(BaseHTTPRequestHandler):
 
         if path == "/api/playlist" and method == "GET":
             user = auth.current_user(self.cookie(SESSION_COOKIE))
+            available = {track["id"] for track in get_tracks()}
+            saved = auth.playlist_ids(self.cookie(SESSION_COOKIE)) if user else []
             self.send_json(
                 {
                     "ok": True,
                     "authenticated": bool(user),
-                    "track_ids": auth.playlist_ids(self.cookie(SESSION_COOKIE)),
+                    "track_ids": [track_id for track_id in saved if track_id in available],
                 }
             )
             return
@@ -2209,11 +2449,160 @@ class NeexHandler(BaseHTTPRequestHandler):
             payload = self.read_json_body()
             track_id = str(payload.get("track_id") or "")
             if track_id and not find_track(track_id):
-                raise AuthError("РўСЂРµРє РЅРµ РЅР°Р№РґРµРЅ", 404, "track_not_found")
+                raise AuthError("Трек не найден", 404, "track_not_found")
             self.send_json(
                 auth.playlist_toggle(self.cookie(SESSION_COOKIE), track_id, ip)
             )
             return
+
+        if path == "/api/playlist/import" and method == "POST":
+            self.require_csrf()
+            import imported_playlists
+            payload = self.read_json_body()
+            result = imported_playlists.import_playlist(
+                str(payload.get("url") or ""),
+                self.cookie(SESSION_COOKIE),
+                ip,
+                limit=payload.get("limit", 50),
+                app_module=sys.modules[__name__],
+            )
+            extra_headers = {}
+            if result.get("retry_after"):
+                extra_headers["Retry-After"] = str(result["retry_after"])
+            self.send_json(result, status=result.get("status", 200), headers=extra_headers)
+            return
+
+        if path.startswith("/api/playlist/imported"):
+            import imported_playlists
+
+            def imported_user_id() -> str:
+                current = auth.current_user(self.cookie(SESSION_COOKIE))
+                if not current:
+                    raise AuthError("Войди в аккаунт, чтобы работать с плейлистами", 401, "auth_required")
+                return str(current["id"])
+
+            def send_import_result(result: dict) -> None:
+                headers = {}
+                if result.get("retry_after"):
+                    headers["Retry-After"] = str(result["retry_after"])
+                self.send_json(result, status=result.get("status", 200), headers=headers)
+
+            if path == "/api/playlist/imported" and method == "GET":
+                uid = imported_user_id()
+                result = imported_playlists.list_playlists(sys.modules[__name__], uid)
+                result["legacyCandidates"] = imported_playlists.collect_legacy_candidates(
+                    sys.modules[__name__], auth, self.cookie(SESSION_COOKIE), uid
+                )
+                try:
+                    result["cleanup"] = imported_playlists.cleanup(
+                        sys.modules[__name__], auth, self.cookie(SESSION_COOKIE), ip, uid
+                    )
+                    if result["cleanup"].get("migratedCount"):
+                        result = imported_playlists.list_playlists(sys.modules[__name__], uid)
+                        result["legacyCandidates"] = imported_playlists.collect_legacy_candidates(
+                            sys.modules[__name__], auth, self.cookie(SESSION_COOKIE), uid
+                        )
+                        result["cleanup"] = {"ok": True, "migratedCount": 0}
+                except Exception as exc:
+                    log(f"Не удалось очистить старые импорты: {str(exc)[:200]}")
+                self.send_json(result)
+                return
+            if path.startswith("/api/playlist/imported/audio/") and method in ("GET", "HEAD"):
+                uid = imported_user_id()
+                found = imported_playlists.audio_path(
+                    sys.modules[__name__], uid, path.rsplit("/", 1)[-1]
+                )
+                if not found:
+                    self.send_error(404)
+                    return
+                audio_path, audio_ext = found
+                self.stream_file(audio_path, audio_ext, head_only)
+                return
+            if path.startswith("/api/playlist/imported/") and method == "GET":
+                uid = imported_user_id()
+                send_import_result(imported_playlists.get_playlist(
+                    sys.modules[__name__], uid, path.rsplit("/", 1)[-1]
+                ))
+                return
+            if path == "/api/playlist/imported/import" and method == "POST":
+                self.require_csrf()
+                payload = self.read_json_body()
+                send_import_result(imported_playlists.import_playlist(
+                    str(payload.get("url") or ""),
+                    self.cookie(SESSION_COOKIE), ip,
+                    limit=payload.get("limit", 50),
+                    app_module=sys.modules[__name__],
+                ))
+                return
+            if path == "/api/playlist/imported/reimport" and method == "POST":
+                self.require_csrf()
+                payload = self.read_json_body()
+                send_import_result(imported_playlists.reimport_playlist(
+                    sys.modules[__name__], auth, self.cookie(SESSION_COOKIE), ip,
+                    str(payload.get("id") or ""),
+                    str(payload.get("url") or ""),
+                    limit=payload.get("limit", 50),
+                ))
+                return
+            if path == "/api/playlist/imported/delete" and method == "POST":
+                self.require_csrf()
+                payload = self.read_json_body()
+                send_import_result(imported_playlists.delete_playlist(
+                    sys.modules[__name__], imported_user_id(), str(payload.get("id") or "")
+                ))
+                return
+            if path == "/api/playlist/imported/link" and method == "POST":
+                self.require_csrf()
+                payload = self.read_json_body()
+                send_import_result(imported_playlists.link_downloaded_track(
+                    sys.modules[__name__], imported_user_id(),
+                    str(payload.get("playlistId") or ""),
+                    str(payload.get("trackId") or ""),
+                    str(payload.get("downloadedTrackId") or ""),
+                ))
+                return
+            if path == "/api/playlist/imported/play" and method == "POST":
+                self.require_csrf()
+                current = auth.current_user(self.cookie(SESSION_COOKIE))
+                if not current:
+                    raise AuthError("Войди в аккаунт, чтобы слушать плейлист", 401, "auth_required")
+                payload = self.read_json_body()
+                uid_value = str(current["id"])
+                resolved = imported_playlists.resolve_play_track(
+                    sys.modules[__name__], uid_value,
+                    str(payload.get("playlistId") or ""),
+                    str(payload.get("trackId") or ""),
+                )
+                if not resolved.get("ok"):
+                    send_import_result(resolved)
+                    return
+                track = resolved["track"]
+                job = create_job(
+                    {
+                        "url": track.get("source_url") or "",
+                        "title": track.get("title") or "",
+                        "artist": track.get("artist") or "",
+                    },
+                    uid_value,
+                    scope="playlist",
+                    playlist_id=str(payload.get("playlistId") or ""),
+                    imported_id=str(payload.get("trackId") or ""),
+                    thumbnail=str(track.get("thumbnail") or ""),
+                )
+                self.send_json({"job": job}, status=202)
+                return
+            if path == "/api/playlist/imported/cleanup" and method == "POST":
+                self.require_csrf()
+                send_import_result(imported_playlists.cleanup(
+                    sys.modules[__name__], auth, self.cookie(SESSION_COOKIE), ip, imported_user_id()
+                ))
+                return
+            if path == "/api/playlist/imported/migrate" and method == "POST":
+                self.require_csrf()
+                send_import_result(imported_playlists.migrate_legacy(
+                    sys.modules[__name__], auth, self.cookie(SESSION_COOKIE), ip, imported_user_id()
+                ))
+                return
 
         if path == "/api/chat/list" and method == "GET":
             self.send_json(auth.chat_list(self.cookie(SESSION_COOKIE)))
@@ -2239,7 +2628,7 @@ class NeexHandler(BaseHTTPRequestHandler):
             kind = "track" if str(payload.get("kind") or "") == "track" else "text"
             track_id = str(payload.get("track_id") or "")
             if kind == "track" and (not track_id or not find_track(track_id)):
-                raise AuthError("РўСЂРµРє РЅРµ РЅР°Р№РґРµРЅ", 404, "track_not_found")
+                raise AuthError("Трек не найден", 404, "track_not_found")
             self.send_json(auth.chat_send(
                 self.cookie(SESSION_COOKIE),
                 str(payload.get("username") or ""),
@@ -2376,7 +2765,7 @@ class NeexHandler(BaseHTTPRequestHandler):
         if (path.startswith("/api/auth/") or path.startswith("/api/presence")
                 or path.startswith("/api/playlist") or path.startswith("/api/chat")
                 or path.startswith("/api/shop")):
-            self.send_json({"error": "РќРµРёР·РІРµСЃС‚РЅС‹Р№ Р·Р°РїСЂРѕСЃ"}, status=404)
+            self.send_json({"error": "Неизвестный запрос"}, status=404)
             return
         self.send_error(404)
 
@@ -2386,28 +2775,28 @@ class NeexHandler(BaseHTTPRequestHandler):
         except Exception:
             length = 0
         if length <= 0 or length > 2 * 1024 * 1024:
-            raise ValueError("РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ Р·Р°РїСЂРѕСЃ")
+            raise ValueError("Некорректный запрос")
         raw = self.rfile.read(length)
         try:
             data = json.loads(raw.decode("utf-8"))
         except Exception:
-            raise ValueError("РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ JSON")
+            raise ValueError("Некорректный JSON")
         if not isinstance(data, dict):
-            raise ValueError("РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ JSON")
+            raise ValueError("Некорректный JSON")
         return data
 
     def handle_upload(self, raw_name: str, title: str, artist: str, owner_id: str = "") -> None:
         name = os.path.basename(raw_name.replace("\\", "/"))[:240]
         if not name or not filename_ext(name):
-            raise ValueError("Р’С‹Р±РµСЂРё Р°СѓРґРёРѕС„Р°Р№Р»")
+            raise ValueError("Выбери аудиофайл")
         try:
             length = int(self.headers.get("Content-Length") or "0")
         except Exception:
             length = 0
         if length <= 0:
-            raise ValueError("РџСѓСЃС‚РѕР№ С„Р°Р№Р»")
+            raise ValueError("Пустой файл")
         if length > MAX_UPLOAD_BYTES:
-            self.send_json({"error": "Р¤Р°Р№Р» Р±РѕР»СЊС€Рµ 500 РњР‘"}, status=413)
+            self.send_json({"error": "Файл больше 500 МБ"}, status=413)
             return
         temp_path = TMP_DIR / ("upload-" + uid() + filename_ext(name))
         received = 0
@@ -2606,6 +2995,7 @@ class NeexHandler(BaseHTTPRequestHandler):
         payload: dict,
         status: int = 200,
         cookies: list[str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         try:
@@ -2613,6 +3003,8 @@ class NeexHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
             for item in cookies or []:
                 if item:
                     self.send_header("Set-Cookie", item)
@@ -2634,7 +3026,7 @@ class NeexServer(ThreadingHTTPServer):
 
 
 # --------------------------------------------------------------------------
-# Р—Р°РїСѓСЃРє
+# Запуск
 # --------------------------------------------------------------------------
 
 def ping_existing(port: int) -> bool:
@@ -2679,20 +3071,20 @@ def open_app_window(port: int) -> None:
             subprocess.Popen(args, close_fds=True, **subprocess_kwargs())
             return
     except Exception as exc:
-        log(f"РќРµ СѓРґР°Р»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ Edge/Chrome: {exc}")
+        log(f"Не удалось открыть Edge/Chrome: {exc}")
     try:
         import webbrowser
 
         webbrowser.open(url)
     except Exception as exc:
-        log(f"РќРµ СѓРґР°Р»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ Р±СЂР°СѓР·РµСЂ: {exc}")
+        log(f"Не удалось открыть браузер: {exc}")
 
 
 def shutdown_server() -> None:
     if SHUTTING_DOWN.is_set():
         return
     SHUTTING_DOWN.set()
-    log("Р—Р°РІРµСЂС€РµРЅРёРµ СЂР°Р±РѕС‚С‹ СЃРµСЂРІРµСЂР°")
+    log("Завершение работы сервера")
     try:
         if SERVER is not None:
             threading.Thread(target=SERVER.shutdown, daemon=True).start()
@@ -2705,7 +3097,7 @@ def heartbeat_watchdog() -> None:
         time.sleep(8)
         try:
             if CLIENT_SEEN and (now() - LAST_SEEN) > 170 and active_jobs_count() == 0:
-                log("РћРєРЅРѕ РїСЂРёР»РѕР¶РµРЅРёСЏ Р·Р°РєСЂС‹С‚Рѕ вЂ” Р·Р°РІРµСЂС€Р°СЋ СЂР°Р±РѕС‚Сѓ.")
+                log("Окно приложения закрыто — завершаю работу.")
                 shutdown_server()
                 return
         except Exception:
@@ -2724,18 +3116,23 @@ def show_fatal(message: str) -> None:
 
 def main() -> int:
     global SERVER
-    parser = argparse.ArgumentParser(description="Neex вЂ” Р»РѕРєР°Р»СЊРЅС‹Р№ РјСѓР·С‹РєР°Р»СЊРЅС‹Р№ РїР»РµРµСЂ")
+    parser = argparse.ArgumentParser(description="Neex — локальный музыкальный плеер")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
     prepare_persistent_dirs()
     load_library()
-    log(f"Р—Р°РїСѓСЃРє Neex {APP_VERSION}; С‚СЂРµРєРѕРІ: {len(TRACKS)}; yt-dlp: {bool(yt_dlp)}; ffmpeg: {bool(FFMPEG)}")
+    try:
+        import playlist_import
+        playlist_import.rehydrate()
+    except Exception as exc:
+        log(f"Не удалось восстановить импортированные треки: {exc}")
+    log(f"Запуск Neex {APP_VERSION}; треков: {len(TRACKS)}; yt-dlp: {bool(yt_dlp)}; ffmpeg: {bool(FFMPEG)}")
     try:
         auth_service()
     except Exception as exc:
-        log(f"Р’РќРРњРђРќРР•: Р°РєРєР°СѓРЅС‚С‹ РЅРµРґРѕСЃС‚СѓРїРЅС‹: {exc}")
+        log(f"ВНИМАНИЕ: аккаунты недоступны: {exc}")
 
     serve_remote = remote_allowed()
     default_port = safe_int(os.environ.get("PORT"), DEFAULT_PORT)
@@ -2746,13 +3143,13 @@ def main() -> int:
         args.no_browser = True
 
     if yt_dlp is None:
-        log("Р’РќРРњРђРќРР•: yt-dlp РЅРµ РЅР°Р№РґРµРЅ. РЎРєР°С‡РёРІР°РЅРёРµ РёР· РёРЅС‚РµСЂРЅРµС‚Р° РЅРµРґРѕСЃС‚СѓРїРЅРѕ.")
+        log("ВНИМАНИЕ: yt-dlp не найден. Скачивание из интернета недоступно.")
     if FFMPEG is None:
-        log("Р’РќРРњРђРќРР•: ffmpeg РЅРµ РЅР°Р№РґРµРЅ. РђСѓРґРёРѕ РјРѕР¶РµС‚ СЃРѕС…СЂР°РЅСЏС‚СЊСЃСЏ РІ РёСЃС…РѕРґРЅРѕРј РєРѕРЅС‚РµР№РЅРµСЂРµ.")
+        log("ВНИМАНИЕ: ffmpeg не найден. Аудио может сохраняться в исходном контейнере.")
 
-    # Р•СЃР»Рё Neex СѓР¶Рµ Р·Р°РїСѓС‰РµРЅ вЂ” РїСЂРѕСЃС‚Рѕ РѕС‚РєСЂС‹РІР°РµРј РµРіРѕ РѕРєРЅРѕ.
+    # Если Neex уже запущен — просто открываем его окно.
     if not serve_remote and ping_existing(args.port):
-        log("Neex СѓР¶Рµ Р·Р°РїСѓС‰РµРЅ, РѕС‚РєСЂС‹РІР°СЋ РѕРєРЅРѕ.")
+        log("Neex уже запущен, открываю окно.")
         if not args.no_browser:
             open_app_window(args.port)
         return 0
@@ -2772,11 +3169,11 @@ def main() -> int:
                 return 0
             continue
     if server is None or port is None:
-        show_fatal("РќРµ СѓРґР°Р»РѕСЃСЊ РЅР°Р№С‚Рё СЃРІРѕР±РѕРґРЅС‹Р№ РїРѕСЂС‚ РґР»СЏ Neex.")
+        show_fatal("Не удалось найти свободный порт для Neex.")
         return 1
 
     SERVER = server
-    log(f"РЎРµСЂРІРµСЂ СЃР»СѓС€Р°РµС‚ http://{host}:{port}/" + (" (СЃРµС‚РµРІРѕР№ СЂРµР¶РёРј)" if serve_remote else ""))
+    log(f"Сервер слушает http://{host}:{port}/" + (" (сетевой режим)" if serve_remote else ""))
     if not args.no_browser:
         threading.Timer(0.5, open_app_window, args=(port,)).start()
     if not serve_remote:
@@ -2790,7 +3187,7 @@ def main() -> int:
             server.server_close()
         except Exception:
             pass
-        log("Neex РѕСЃС‚Р°РЅРѕРІР»РµРЅ")
+        log("Neex остановлен")
     return 0
 
 
@@ -2800,5 +3197,5 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:
-        show_fatal("РќРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РїСѓСЃС‚РёС‚СЊ Neex:\n\n" + traceback.format_exc())
+        show_fatal("Не удалось запустить Neex:\n\n" + traceback.format_exc())
         raise SystemExit(1)
